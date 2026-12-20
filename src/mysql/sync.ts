@@ -1,5 +1,5 @@
 import { DdlError } from '../errors';
-import { assertNoUnknownKeys, managedPrefix } from '../naming';
+import { assertNoUnknownKeys } from '../naming';
 import {
   BASE_SYNC_OPTION_KEYS,
   POSTGRES_ONLY_SYNC_OPTION_KEYS,
@@ -7,11 +7,11 @@ import {
 } from '../reconcile';
 import type { SqlConnection, SyncOptions, SyncResult } from '../types';
 import {
-  declaredMysqlObjects,
   fetchMysqlCatalog,
   fetchMysqlIndexHasExpressions,
   indexMysqlCatalog,
-  type MysqlIndexRow,
+  matchesMysqlIndexKeyParts,
+  undeclaredMysqlObjects,
 } from './inspect';
 import type { NormalizedMysqlExpressionIndex, NormalizedMysqlSpec } from './normalize';
 import {
@@ -23,16 +23,6 @@ import {
 } from './render';
 
 const MYSQL_ER_FUNCTIONAL_INDEX_ON_FIELD = 3762;
-
-export const matchesMysqlIndexKeyParts = (
-  row: MysqlIndexRow,
-  idx: NormalizedMysqlExpressionIndex,
-): boolean => {
-  if (row.keyParts.length !== 1) return false;
-  const part = row.keyParts[0];
-  if (part?.kind !== 'expression') return false;
-  return normalizeMysqlClause(part.value) === normalizeMysqlClause(idx.expression);
-};
 
 const installMysqlExpressionIndex = async (
   connection: SqlConnection,
@@ -77,26 +67,13 @@ const dropUndeclaredMysqlDdl = async (
   connection: SqlConnection,
   spec: NormalizedMysqlSpec,
 ): Promise<readonly string[]> => {
-  const prefix = managedPrefix(spec.namespace);
-  const { schema, checks, indexes } = await fetchMysqlCatalog(connection, {
-    explicitSchema: spec.schema,
-    needsChecks: false,
-    needsExpressionIndexes: false,
-  });
-  const declared = declaredMysqlObjects(spec);
-  const dropped: string[] = [];
-  for (const idx of indexes) {
-    if (!parseOwnedMarker(idx.name, idx.comment, spec.namespace, 'expressionIndex')) continue;
-    if (declared.indexes.has(idx.tableName, idx.name)) continue;
-    await connection.execute(renderMysqlIndexDropSql(idx.tableName, idx.name, schema));
-    dropped.push(idx.name);
-  }
-  for (const c of checks) {
-    if (!c.name.startsWith(prefix) || declared.checks.has(c.tableName, c.name)) continue;
-    await connection.execute(renderMysqlCheckDropSql(c.tableName, c.name, schema));
-    dropped.push(c.name);
-  }
-  return dropped;
+  const catalog = await fetchMysqlCatalog(connection, spec);
+  const { checks, indexes } = undeclaredMysqlObjects(catalog, spec);
+  for (const i of indexes)
+    await connection.execute(renderMysqlIndexDropSql(i.tableName, i.name, catalog.schema));
+  for (const c of checks)
+    await connection.execute(renderMysqlCheckDropSql(c.tableName, c.name, catalog.schema));
+  return [...indexes, ...checks].map((row) => row.name);
 };
 
 export const syncMysqlDdl = async (
@@ -115,11 +92,7 @@ export const syncMysqlDdl = async (
 
   // why: check names are unique per database, so a check that moved table needs the old one gone.
   const pruned = options.prune ? await dropUndeclaredMysqlDdl(connection, spec) : [];
-  const catalog = await fetchMysqlCatalog(connection, {
-    explicitSchema: spec.schema,
-    needsChecks: spec.checks.length > 0,
-    needsExpressionIndexes: spec.expressionIndexes.length > 0,
-  });
+  const catalog = await fetchMysqlCatalog(connection, spec);
   const indexed = indexMysqlCatalog(catalog);
   const schema = catalog.schema;
 

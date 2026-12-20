@@ -1,6 +1,6 @@
 import { parseOwnedMarker } from '../reconcile';
 import type { DdlDiagnostic, DdlObjectKind, SqlConnection, VerifyResult } from '../types';
-import { declaredPostgresObjects, fetchPostgresCatalog, indexPostgresCatalog } from './inspect';
+import { fetchPostgresCatalog, indexPostgresCatalog, undeclaredPostgresObjects } from './inspect';
 import type { NormalizedPostgresSpec } from './normalize';
 import { postgresCatalogDigest } from './render';
 
@@ -169,31 +169,24 @@ export const verifyPostgresDdl = async (
     });
   }
 
-  const declared = declaredPostgresObjects(spec);
-  for (const c of catalog.constraints) {
-    const kind = c.constraintType;
-    if (!parseOwnedMarker(c.name, c.comment, spec.namespace, kind)) continue;
-    if (declared.constraints.entry(c.tableName, c.name) !== kind) {
-      diagnostics.push({
-        code: 'orphan',
-        kind,
-        name: c.name,
-        table: c.tableName,
-        message: `Owned constraint '${c.name}' on '${c.tableName}' is no longer declared`,
-      });
-    }
+  const undeclared = undeclaredPostgresObjects(catalog, spec);
+  for (const c of undeclared.constraints) {
+    diagnostics.push({
+      code: 'orphan',
+      kind: c.constraintType,
+      name: c.name,
+      table: c.tableName,
+      message: `Owned constraint '${c.name}' on '${c.tableName}' is no longer declared`,
+    });
   }
-  for (const idx of catalog.indexes) {
-    if (!parseOwnedMarker(idx.name, idx.comment, spec.namespace, 'expressionIndex')) continue;
-    if (!declared.indexes.has(idx.name)) {
-      diagnostics.push({
-        code: 'orphan',
-        kind: 'expressionIndex',
-        name: idx.name,
-        table: idx.tableName,
-        message: `Owned expression index '${idx.name}' on '${idx.tableName}' is no longer declared`,
-      });
-    }
+  for (const idx of undeclared.indexes) {
+    diagnostics.push({
+      code: 'orphan',
+      kind: 'expressionIndex',
+      name: idx.name,
+      table: idx.tableName,
+      message: `Owned expression index '${idx.name}' on '${idx.tableName}' is no longer declared`,
+    });
   }
   return { ok: diagnostics.length === 0, diagnostics };
 };

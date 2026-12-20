@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { dollarQuoteTag, formatMarkerPrefix, quoteDouble, quoteSqlLiteral } from '../naming';
+import { dollarQuoteTag, formatMarker, quoteDouble, quoteSqlLiteral } from '../naming';
 import type { NormalizedCheck } from '../reconcile';
 import type { NormalizedPostgresExclusion, NormalizedPostgresExpressionIndex } from './normalize';
 
@@ -71,7 +71,7 @@ export const renderPostgresConstraintMarkerBlock = (
   schema: string,
   item: NormalizedCheck | NormalizedPostgresExclusion,
 ): string => {
-  const prefix = formatMarkerPrefix(namespace, item.kind, item.key, item.specDigest);
+  const prefix = `${formatMarker(namespace, item.kind, item.key, item.specDigest)}:`;
   const body = [
     "DECLARE _def pg_catalog.text; _old_sp pg_catalog.text := pg_catalog.current_setting('search_path');",
     'BEGIN',
@@ -97,7 +97,7 @@ export const renderPostgresIndexMarkerBlock = (
   schema: string,
   idx: NormalizedPostgresExpressionIndex,
 ): string => {
-  const prefix = formatMarkerPrefix(namespace, 'expressionIndex', idx.key, idx.specDigest);
+  const prefix = `${formatMarker(namespace, 'expressionIndex', idx.key, idx.specDigest)}:`;
   const body = [
     "DECLARE _def pg_catalog.text; _has_expr pg_catalog.bool; _old_sp pg_catalog.text := pg_catalog.current_setting('search_path');",
     'BEGIN',

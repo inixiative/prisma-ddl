@@ -5,7 +5,6 @@ import { skipDelimited, splitSqlStatements, unquoteIdentifier } from './sqlLex';
 
 export type ParsedPrismaIndex = {
   readonly unique: boolean;
-  readonly concurrent: boolean;
   readonly ifNotExists: boolean;
   readonly indexName: string;
   readonly schema?: string;
@@ -129,7 +128,6 @@ export const analyzePrismaMigrationSql = (
     if (!match?.[4] || !match[6]) continue;
 
     const unique = Boolean(match[1]);
-    const concurrent = Boolean(match[2]);
     const ifNotExists = Boolean(match[3]);
     const indexName = unquotePostgresIdentifier(match[4]);
     const schema = match[5] ? unquotePostgresIdentifier(match[5]) : undefined;
@@ -138,7 +136,6 @@ export const analyzePrismaMigrationSql = (
     const indexKey = tableKey(schema ?? defaultSchema, indexName);
     indexes.push({
       unique,
-      concurrent,
       ifNotExists,
       indexName,
       schema,
@@ -158,7 +155,7 @@ export const analyzePrismaMigrationSql = (
 /** Detect tables rebuilt via SQLite `RedefineTables` (`DROP TABLE` or `ALTER TABLE ... RENAME TO`, SQLite ASCII case-insensitive). */
 export const extractRebuiltSqliteTables = (sql: string): ReadonlySet<string> => {
   const rebuilt = new Set<string>();
-  for (const span of splitSqlStatements(sql)) {
+  for (const span of splitSqlStatements(sql, { nestedComments: false })) {
     const clean = sql.slice(span.codeStart, span.end).trim();
     const dropMatch = DROP_TABLE_RE.exec(clean);
     if (dropMatch?.[2]) {

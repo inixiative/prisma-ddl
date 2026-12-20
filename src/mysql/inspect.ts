@@ -1,8 +1,9 @@
 import { DdlError } from '../errors';
-import { quoteMysqlLiteral } from '../naming';
-import { indexByTableAndName, TableObjectMap } from '../reconcile';
+import { managedPrefix, quoteMysqlLiteral } from '../naming';
+import { indexByTableAndName, parseOwnedMarker, TableObjectMap } from '../reconcile';
 import type { SqlConnection } from '../types';
-import type { NormalizedMysqlSpec } from './normalize';
+import type { NormalizedMysqlExpressionIndex, NormalizedMysqlSpec } from './normalize';
+import { normalizeMysqlClause } from './render';
 
 export type MysqlCheckRow = {
   readonly tableName: string;
@@ -110,21 +111,49 @@ export const indexMysqlCatalog = (catalog: MysqlCatalogSnapshot) => ({
   ),
 });
 
-export const declaredMysqlObjects = (spec: NormalizedMysqlSpec) => {
-  const checks = new TableObjectMap<true>({ caseInsensitive: true });
-  for (const c of spec.checks) checks.set(c.table, c.objectName, true);
-  const indexes = new TableObjectMap<true>({ caseInsensitive: true });
-  for (const idx of spec.expressionIndexes) indexes.set(idx.table, idx.objectName, true);
-  return { checks, indexes };
+export const matchesMysqlIndexKeyParts = (
+  row: MysqlIndexRow,
+  idx: NormalizedMysqlExpressionIndex,
+): boolean => {
+  if (row.keyParts.length !== 1) return false;
+  const part = row.keyParts[0];
+  if (part?.kind !== 'expression') return false;
+  return normalizeMysqlClause(part.value) === normalizeMysqlClause(idx.expression);
+};
+
+/** What this namespace owns and `spec` does not declare. */
+export const undeclaredMysqlObjects = (
+  catalog: MysqlCatalogSnapshot,
+  { namespace, checks, expressionIndexes }: NormalizedMysqlSpec,
+) => {
+  const declaredChecks = indexByTableAndName(
+    checks,
+    (c) => c.table,
+    (c) => c.objectName,
+    { caseInsensitive: true },
+  );
+  const declaredIndexes = indexByTableAndName(
+    expressionIndexes,
+    (i) => i.table,
+    (i) => i.objectName,
+    { caseInsensitive: true },
+  );
+  return {
+    checks: catalog.checks.filter(
+      (c) =>
+        c.name.startsWith(managedPrefix(namespace)) && !declaredChecks.has(c.tableName, c.name),
+    ),
+    indexes: catalog.indexes.filter(
+      (i) =>
+        parseOwnedMarker(i.name, i.comment, namespace, 'expressionIndex') &&
+        !declaredIndexes.has(i.tableName, i.name),
+    ),
+  };
 };
 
 export const fetchMysqlCatalog = async (
   connection: SqlConnection,
-  options: {
-    readonly explicitSchema?: string;
-    readonly needsChecks: boolean;
-    readonly needsExpressionIndexes: boolean;
-  },
+  spec: NormalizedMysqlSpec,
 ): Promise<MysqlCatalogSnapshot> => {
   const metaRows = await connection.query<{ version: string; db: string | null }>(
     'SELECT VERSION() AS version, DATABASE() AS db',
@@ -132,10 +161,10 @@ export const fetchMysqlCatalog = async (
   const version = String(metaRows[0]?.version ?? '');
   const capabilities = assertMysqlVersionSupports(
     version,
-    options.needsChecks,
-    options.needsExpressionIndexes,
+    spec.checks.length > 0,
+    spec.expressionIndexes.length > 0,
   );
-  const schema = options.explicitSchema ?? (metaRows[0]?.db ? String(metaRows[0].db) : '');
+  const schema = spec.schema ?? (metaRows[0]?.db ? String(metaRows[0].db) : '');
   if (!schema) {
     throw new DdlError(
       'invalidDefinition',

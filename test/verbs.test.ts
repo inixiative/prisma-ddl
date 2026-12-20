@@ -63,33 +63,12 @@ describe('verbs', () => {
     expect(offenders).toEqual([]);
   });
 
-  test('every internal verb module in docs/VERBS.md exists', () => {
-    for (const modulePath of [
-      'src/engineGlobals.ts',
-      'src/naming.ts',
-      'src/sqlLex.ts',
-      'src/prismaMigrations.ts',
-      'src/reconcile.ts',
-      'src/postgresql/normalize.ts',
-      'src/postgresql/render.ts',
-      'src/postgresql/inspect.ts',
-      'src/postgresql/sync.ts',
-      'src/postgresql/verify.ts',
-      'src/postgresql/concurrent.ts',
-      'src/postgresql/index.ts',
-      'src/mysql/normalize.ts',
-      'src/mysql/render.ts',
-      'src/mysql/inspect.ts',
-      'src/mysql/sync.ts',
-      'src/mysql/verify.ts',
-      'src/mysql/index.ts',
-      'src/sqlite/normalize.ts',
-      'src/sqlite/render.ts',
-      'src/sqlite/inspect.ts',
-      'src/sqlite/reconcile.ts',
-      'src/sqlite/index.ts',
-    ]) {
-      expect(existsSync(join(ROOT, modulePath))).toBe(true);
-    }
+  test('every src path docs/VERBS.md names exists', () => {
+    const paths = [...doc.matchAll(/`(src\/[^`]+)`/g)].flatMap(([, path = '']) => {
+      const [, directory, names] = /^(.*)\{(.+)\}\.ts$/.exec(path) ?? [];
+      return names ? names.split(',').map((name) => `${directory}${name}.ts`) : [path];
+    });
+    expect(paths.length).toBeGreaterThan(5);
+    expect(paths.filter((path) => !existsSync(join(ROOT, path)))).toEqual([]);
   });
 });

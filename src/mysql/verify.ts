@@ -1,21 +1,19 @@
-import { managedPrefix } from '../naming';
 import { parseOwnedMarker } from '../reconcile';
 import type { DdlDiagnostic, SqlConnection, VerifyResult } from '../types';
-import { declaredMysqlObjects, fetchMysqlCatalog, indexMysqlCatalog } from './inspect';
+import {
+  fetchMysqlCatalog,
+  indexMysqlCatalog,
+  matchesMysqlIndexKeyParts,
+  undeclaredMysqlObjects,
+} from './inspect';
 import type { NormalizedMysqlSpec } from './normalize';
 import { normalizeMysqlClause } from './render';
-import { matchesMysqlIndexKeyParts } from './sync';
 
 export const verifyMysqlDdl = async (
   connection: SqlConnection,
   spec: NormalizedMysqlSpec,
 ): Promise<VerifyResult> => {
-  const prefix = managedPrefix(spec.namespace);
-  const catalog = await fetchMysqlCatalog(connection, {
-    explicitSchema: spec.schema,
-    needsChecks: spec.checks.length > 0,
-    needsExpressionIndexes: spec.expressionIndexes.length > 0,
-  });
+  const catalog = await fetchMysqlCatalog(connection, spec);
   const indexed = indexMysqlCatalog(catalog);
   const diagnostics: DdlDiagnostic[] = [];
 
@@ -103,31 +101,24 @@ export const verifyMysqlDdl = async (
     }
   }
 
-  const declared = declaredMysqlObjects(spec);
-  for (const c of catalog.checks) {
-    if (c.name.startsWith(prefix) && !declared.checks.has(c.tableName, c.name)) {
-      diagnostics.push({
-        code: 'orphan',
-        kind: 'check',
-        name: c.name,
-        table: c.tableName,
-        message: `Owned check constraint '${c.name}' on '${c.tableName}' is no longer declared`,
-      });
-    }
+  const undeclared = undeclaredMysqlObjects(catalog, spec);
+  for (const c of undeclared.checks) {
+    diagnostics.push({
+      code: 'orphan',
+      kind: 'check',
+      name: c.name,
+      table: c.tableName,
+      message: `Owned check constraint '${c.name}' on '${c.tableName}' is no longer declared`,
+    });
   }
-  for (const idx of catalog.indexes) {
-    if (
-      parseOwnedMarker(idx.name, idx.comment, spec.namespace, 'expressionIndex') &&
-      !declared.indexes.has(idx.tableName, idx.name)
-    ) {
-      diagnostics.push({
-        code: 'orphan',
-        kind: 'expressionIndex',
-        name: idx.name,
-        table: idx.tableName,
-        message: `Owned expression index '${idx.name}' on '${idx.tableName}' is no longer declared`,
-      });
-    }
+  for (const idx of undeclared.indexes) {
+    diagnostics.push({
+      code: 'orphan',
+      kind: 'expressionIndex',
+      name: idx.name,
+      table: idx.tableName,
+      message: `Owned expression index '${idx.name}' on '${idx.tableName}' is no longer declared`,
+    });
   }
   return { ok: diagnostics.length === 0, diagnostics };
 };

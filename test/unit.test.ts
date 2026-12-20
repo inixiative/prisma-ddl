@@ -94,13 +94,7 @@ describe('naming, bounds, quoting, and markers', () => {
   });
 
   test('formatMarker / parseMarker round-trip both 4-part (MySQL) and 5-part (PostgreSQL) markers', () => {
-    const pgMarker = formatMarker(
-      'template',
-      'check',
-      'nonnegative',
-      specDigest(['a']),
-      postgresCatalogDigest('CHECK (x >= 0)'),
-    );
+    const pgMarker = `${formatMarker('template', 'check', 'nonnegative', specDigest(['a']))}:${postgresCatalogDigest('CHECK (x >= 0)')}`;
     expect(parseMarker(pgMarker)).toEqual({
       namespace: 'template',
       kind: 'check',
@@ -354,6 +348,25 @@ describe('define-time validation & cross-dialect feature rejection', () => {
     ).toThrow(/exceeds 1024 bytes/);
   });
 
+  test('an unsupported MySQL server is refused before prune drops anything', async () => {
+    const executed: string[] = [];
+    const ddl = defineMysqlDdl({
+      namespace: 'app',
+      tables: { T: { expressionIndexes: { email: { expression: 'LOWER(`email`)' } } } },
+    });
+    const mariaDb = {
+      query: async (sql: string) =>
+        (sql.includes('VERSION()')
+          ? [{ version: '10.6.12-MariaDB', db: 'd' }]
+          : [{ tableName: 'T', name: 'ixddl_app_T_old', enforced: 'YES', clause: '1' }]) as never,
+      execute: async (sql: string) => void executed.push(sql),
+    };
+    await expect(ddl.sync(mariaDb, { prune: true })).rejects.toMatchObject({
+      code: 'unsupportedDialectFeature',
+    });
+    expect(executed).toEqual([]);
+  });
+
   test('assertMysqlVersionSupports fails closed on unparseable versions and MariaDB < 10.2.1', () => {
     expect(() => assertMysqlVersionSupports('unknown', true, false)).toThrow(DdlError);
     expect(() => assertMysqlVersionSupports('10.1.48-MariaDB', true, false)).toThrow(DdlError);
@@ -369,12 +382,11 @@ describe('define-time validation & cross-dialect feature rejection', () => {
 });
 
 describe('SQL lexing, Prisma migration analysis, concurrent rewriting, and delta composition', () => {
-  test('splitSqlStatements handles standard backslash literals, E-strings, dollar-quotes, and END CASE / END IF triggers', () => {
+  test('splitSqlStatements handles standard backslash literals, E-strings, dollar-quotes, and comments', () => {
     // Standard SQLite/PostgreSQL literal containing trailing backslash must NOT escape closing quote
     const stdSql = `CREATE TABLE "P" ("sep" TEXT DEFAULT '\\');\nCREATE INDEX "P_sep_idx" ON "P"("sep");\n`;
     expect(splitSqlStatements(stdSql)).toHaveLength(2);
 
-    // PostgreSQL E'...' + MySQL compound BEGIN ... CASE ... END CASE; END;
     const mixedSql = `
       -- Leading comment with ; inside
       CREATE FUNCTION f() RETURNS trigger AS $$
@@ -383,27 +395,10 @@ describe('SQL lexing, Prisma migration analysis, concurrent rewriting, and delta
       END;
       $$ LANGUAGE plpgsql;
       /* nested /* comment ; */ */
-      CREATE TRIGGER t BEFORE UPDATE ON "Audit" FOR EACH ROW
-      BEGIN
-        CASE WHEN 1 = 1 THEN SIGNAL SQLSTATE '45000'; END CASE;
-      END;
       CREATE INDEX "User_name_trgm_idx" ON "User" USING GIN ("name" gin_trgm_ops);
     `;
     const spans = splitSqlStatements(mixedSql);
-    expect(spans).toHaveLength(3);
-    expect(spans[0]?.text).toContain('$$ LANGUAGE plpgsql;');
-    expect(spans[1]?.text).toContain('END CASE;');
-    // Nested END /*note*/ IF inside CASE plus END LOOP must stay a single statement
-    const nestedCompound = `
-      CREATE TRIGGER t BEFORE UPDATE ON "Audit" FOR EACH ROW
-      BEGIN
-        CASE WHEN 1 = 1 THEN
-          IF 1 = 1 THEN SET @a = 1; END /*note*/ IF;
-        END CASE;
-      END;
-      SELECT 1;
-    `;
-    expect(splitSqlStatements(nestedCompound, { backslashEscapes: true })).toHaveLength(2);
+    expect(spans).toHaveLength(2);
   });
 
   test('normalizeSqlOutsideQuotes preserves interior whitespace even after standard backslash literals', () => {
@@ -657,6 +652,10 @@ describe('SQL lexing, Prisma migration analysis, concurrent rewriting, and delta
       PRAGMA defer_foreign_keys=OFF;
     `;
     expect([...extractRebuiltSqliteTables(prismaRedefine)]).toEqual(['user']);
+    // SQLite ends a comment at the first */, whatever it contains
+    expect([...extractRebuiltSqliteTables(`/* Warnings: a /* b */\n${prismaRedefine}`)]).toEqual([
+      'user',
+    ]);
 
     const sq = defineSqliteDdl({
       namespace: 'app',

@@ -39,7 +39,7 @@ const renderMysqlDelta = (
     previous: previous?.checks ?? null,
     keyOf: (c) => `${c.table.toLowerCase()}:${c.objectName}`,
     digestOf: (c) => c.specDigest,
-    renderDrop: (c) => [renderMysqlCheckDropSql(c.table, c.objectName, spec.schema)],
+    renderDrop: (c) => renderMysqlCheckDropSql(c.table, c.objectName, spec.schema),
     renderCreate: (c) => [renderMysqlCheckAddSql(c, spec.schema)],
   });
   const indexes = renderSpecDelta({
@@ -47,7 +47,7 @@ const renderMysqlDelta = (
     previous: previous?.expressionIndexes ?? null,
     keyOf: (i) => `${i.table.toLowerCase()}:${i.objectName}`,
     digestOf: (i) => i.specDigest,
-    renderDrop: (i) => [renderMysqlIndexDropSql(i.table, i.objectName, spec.schema)],
+    renderDrop: (i) => renderMysqlIndexDropSql(i.table, i.objectName, spec.schema),
     renderCreate: (i) => [renderMysqlExpressionIndexCreateSql(i, spec.schema)],
   });
   return {

@@ -178,23 +178,12 @@ export type ParsedMarker = {
   readonly catalogDigest?: string;
 };
 
-export const formatMarkerPrefix = (
-  namespace: string,
-  kind: DdlObjectKind,
-  key: string,
-  digest: string,
-): string => `${MARKER_PREFIX}${namespace}:${kind}:${key}:${digest}:`;
-
 export const formatMarker = (
   namespace: string,
   kind: DdlObjectKind,
   key: string,
   digest: string,
-  actualCatalogDigest?: string,
-): string =>
-  actualCatalogDigest !== undefined
-    ? `${formatMarkerPrefix(namespace, kind, key, digest)}${actualCatalogDigest}`
-    : `${MARKER_PREFIX}${namespace}:${kind}:${key}:${digest}`;
+): string => `${MARKER_PREFIX}${namespace}:${kind}:${key}:${digest}`;
 
 const HEX_16 = /^[0-9a-f]{16}$/;
 const HEX_32 = /^[0-9a-f]{32}$/;

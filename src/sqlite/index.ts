@@ -34,10 +34,9 @@ const renderSqliteDelta = (
     previous: previous?.expressionIndexes ?? null,
     keyOf: (i) => i.objectName,
     digestOf: (i) => i.specDigest,
-    renderDrop: (i) => [renderSqliteIndexDropSql(i.objectName)],
+    renderDrop: (i) => renderSqliteIndexDropSql(i.objectName),
     renderCreate: (i) => [renderSqliteExpressionIndexCreateSql(i)],
     rebuiltTables,
-    asciiCaseInsensitiveRebuiltTables: true,
   });
 };
 

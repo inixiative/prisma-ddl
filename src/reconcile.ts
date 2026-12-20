@@ -161,21 +161,11 @@ export const renderSpecDelta = <Item extends { readonly table: string }>(params:
   readonly previous: readonly Item[] | null;
   readonly keyOf: (item: Item) => string;
   readonly digestOf: (item: Item) => string;
-  readonly renderDrop: (item: Item) => readonly string[];
+  readonly renderDrop: (item: Item) => string;
   readonly renderCreate: (item: Item) => readonly string[];
   readonly rebuiltTables?: ReadonlySet<string>;
-  readonly asciiCaseInsensitiveRebuiltTables?: boolean;
 }): SpecDeltaChunks => {
-  const {
-    current,
-    previous,
-    keyOf,
-    digestOf,
-    renderDrop,
-    renderCreate,
-    rebuiltTables,
-    asciiCaseInsensitiveRebuiltTables,
-  } = params;
+  const { current, previous, keyOf, digestOf, renderDrop, renderCreate, rebuiltTables } = params;
   const drops: string[] = [];
   const creates: string[] = [];
 
@@ -185,19 +175,18 @@ export const renderSpecDelta = <Item extends { readonly table: string }>(params:
   if (previous) {
     for (const prevItem of previous) {
       if (!currentKeys.has(keyOf(prevItem))) {
-        drops.push(...renderDrop(prevItem));
+        drops.push(renderDrop(prevItem));
       }
     }
   }
 
   for (const item of current) {
     const prevItem = prevByKey.get(keyOf(item));
-    const tableLookup = asciiCaseInsensitiveRebuiltTables ? asciiLower(item.table) : item.table;
-    const tableRebuilt = rebuiltTables?.has(tableLookup) ?? false;
+    const tableRebuilt = rebuiltTables?.has(asciiLower(item.table)) ?? false;
     if (prevItem && digestOf(prevItem) === digestOf(item) && !tableRebuilt) {
       continue;
     }
-    if (prevItem && !tableRebuilt) drops.push(...renderDrop(prevItem));
+    if (prevItem && !tableRebuilt) drops.push(renderDrop(prevItem));
     creates.push(...renderCreate(item));
   }
 

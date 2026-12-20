@@ -9,10 +9,10 @@ import {
 } from '../reconcile';
 import type { DdlObjectKind, SqlConnection, SyncResult } from '../types';
 import {
-  declaredPostgresObjects,
   fetchPostgresCatalog,
   fetchPostgresIndexHasExpressions,
   indexPostgresCatalog,
+  undeclaredPostgresObjects,
 } from './inspect';
 import type {
   NormalizedPostgresExclusion,
@@ -96,6 +96,7 @@ const installPostgresExclusion = async (
 };
 
 const reconcileOwnedPostgresObject = async (params: {
+  readonly connection: SqlConnection;
   readonly label: string;
   readonly name: string;
   readonly kind: DdlObjectKind;
@@ -104,7 +105,7 @@ const reconcileOwnedPostgresObject = async (params: {
   readonly replaceChanged: boolean;
   readonly existing: { readonly comment: string | null; readonly definition: string } | undefined;
   readonly onCreate: () => Promise<void>;
-  readonly onReplace: () => Promise<void>;
+  readonly dropSql: string;
   readonly onRepair?: () => Promise<boolean>;
   readonly buckets: {
     readonly created: string[];
@@ -144,7 +145,8 @@ const reconcileOwnedPostgresObject = async (params: {
       `${params.label} '${name}' drifted from declaration (pass { replaceChanged: true } to replace)`,
     );
   }
-  await params.onReplace();
+  await params.connection.execute(params.dropSql);
+  await params.onCreate();
   buckets.replaced.push(name);
 };
 
@@ -155,21 +157,12 @@ const dropUndeclaredPostgresDdl = async (
   concurrent: boolean,
 ): Promise<readonly string[]> => {
   const catalog = await fetchPostgresCatalog(connection, spec.schema);
-  const declared = declaredPostgresObjects(spec);
-  const dropped: string[] = [];
-  for (const idx of catalog.indexes) {
-    if (!parseOwnedMarker(idx.name, idx.comment, spec.namespace, 'expressionIndex')) continue;
-    if (declared.indexes.has(idx.name)) continue;
-    await connection.execute(renderPostgresIndexDropSql(spec.schema, idx.name, concurrent));
-    dropped.push(idx.name);
-  }
-  for (const c of catalog.constraints) {
-    if (!parseOwnedMarker(c.name, c.comment, spec.namespace, c.constraintType)) continue;
-    if (declared.constraints.entry(c.tableName, c.name) === c.constraintType) continue;
+  const { indexes, constraints } = undeclaredPostgresObjects(catalog, spec);
+  for (const i of indexes)
+    await connection.execute(renderPostgresIndexDropSql(spec.schema, i.name, concurrent));
+  for (const c of constraints)
     await connection.execute(renderPostgresConstraintDropSql(spec.schema, c.tableName, c.name));
-    dropped.push(c.name);
-  }
-  return dropped;
+  return [...indexes, ...constraints].map((row) => row.name);
 };
 
 export const syncPostgresDdl = async (
@@ -199,6 +192,7 @@ export const syncPostgresDdl = async (
   for (const check of spec.checks) {
     const existing = indexed.constraints.entry(check.table, check.objectName);
     await reconcileOwnedPostgresObject({
+      connection,
       label: `Check constraint on '${check.table}'`,
       name: check.objectName,
       kind: 'check',
@@ -215,12 +209,7 @@ export const syncPostgresDdl = async (
         );
         return true;
       },
-      onReplace: async () => {
-        await connection.execute(
-          renderPostgresConstraintDropSql(spec.schema, check.table, check.objectName),
-        );
-        await installPostgresCheck(connection, spec, check, stagedCheckValidation);
-      },
+      dropSql: renderPostgresConstraintDropSql(spec.schema, check.table, check.objectName),
       buckets,
     });
   }
@@ -250,6 +239,7 @@ export const syncPostgresDdl = async (
       continue;
     }
     await reconcileOwnedPostgresObject({
+      connection,
       label: `Expression index on '${idx.table}'`,
       name: idx.objectName,
       kind: 'expressionIndex',
@@ -258,12 +248,7 @@ export const syncPostgresDdl = async (
       replaceChanged,
       existing,
       onCreate: () => installPostgresExpressionIndex(connection, spec, idx, concurrent),
-      onReplace: async () => {
-        await connection.execute(
-          renderPostgresIndexDropSql(spec.schema, idx.objectName, concurrent),
-        );
-        await installPostgresExpressionIndex(connection, spec, idx, concurrent);
-      },
+      dropSql: renderPostgresIndexDropSql(spec.schema, idx.objectName, concurrent),
       buckets,
     });
   }
@@ -271,6 +256,7 @@ export const syncPostgresDdl = async (
   for (const excl of spec.exclusions) {
     const existing = indexed.constraints.entry(excl.table, excl.objectName);
     await reconcileOwnedPostgresObject({
+      connection,
       label: `Exclusion constraint on '${excl.table}'`,
       name: excl.objectName,
       kind: 'exclusion',
@@ -279,12 +265,7 @@ export const syncPostgresDdl = async (
       replaceChanged,
       existing,
       onCreate: () => installPostgresExclusion(connection, spec, excl),
-      onReplace: async () => {
-        await connection.execute(
-          renderPostgresConstraintDropSql(spec.schema, excl.table, excl.objectName),
-        );
-        await installPostgresExclusion(connection, spec, excl);
-      },
+      dropSql: renderPostgresConstraintDropSql(spec.schema, excl.table, excl.objectName),
       buckets,
     });
   }

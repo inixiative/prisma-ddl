@@ -56,7 +56,7 @@ const renderPostgresDelta = (
     previous: previous?.checks ?? null,
     keyOf: (c) => `${c.table}:${c.objectName}`,
     digestOf: (c) => c.specDigest,
-    renderDrop: (c) => [renderPostgresConstraintDropSql(spec.schema, c.table, c.objectName)],
+    renderDrop: (c) => renderPostgresConstraintDropSql(spec.schema, c.table, c.objectName),
     renderCreate: (c) => [
       renderPostgresCheckAddSql(spec.schema, c, false),
       renderPostgresConstraintMarkerBlock(spec.namespace, spec.schema, c),
@@ -67,7 +67,7 @@ const renderPostgresDelta = (
     previous: previous?.expressionIndexes ?? null,
     keyOf: (i) => i.objectName,
     digestOf: (i) => i.specDigest,
-    renderDrop: (i) => [renderPostgresIndexDropSql(spec.schema, i.objectName, false)],
+    renderDrop: (i) => renderPostgresIndexDropSql(spec.schema, i.objectName, false),
     renderCreate: (i) => [
       renderPostgresExpressionIndexCreateSql(spec.schema, i, false),
       renderPostgresIndexMarkerBlock(spec.namespace, spec.schema, i),
@@ -78,7 +78,7 @@ const renderPostgresDelta = (
     previous: previous?.exclusions ?? null,
     keyOf: (e) => `${e.table}:${e.objectName}`,
     digestOf: (e) => e.specDigest,
-    renderDrop: (e) => [renderPostgresConstraintDropSql(spec.schema, e.table, e.objectName)],
+    renderDrop: (e) => renderPostgresConstraintDropSql(spec.schema, e.table, e.objectName),
     renderCreate: (e) => [
       renderPostgresExclusionAddSql(spec.schema, e),
       renderPostgresConstraintMarkerBlock(spec.namespace, spec.schema, e),

@@ -1,5 +1,5 @@
 import { quoteSqlLiteral } from '../naming';
-import { indexByTableAndName, TableObjectMap } from '../reconcile';
+import { indexByTableAndName, parseOwnedMarker } from '../reconcile';
 import type { SqlConnection } from '../types';
 import type { NormalizedPostgresSpec } from './normalize';
 
@@ -38,12 +38,29 @@ export const indexPostgresCatalog = (catalog: PostgresCatalogSnapshot) => ({
   indexes: new Map(catalog.indexes.map((i) => [i.name, i])),
 });
 
-export const declaredPostgresObjects = (spec: NormalizedPostgresSpec) => {
-  const constraints = new TableObjectMap<PostgresConstraintRow['constraintType']>();
-  for (const c of spec.checks) constraints.set(c.table, c.objectName, 'check');
-  for (const e of spec.exclusions) constraints.set(e.table, e.objectName, 'exclusion');
-  const indexes = new Set(spec.expressionIndexes.map((i) => i.objectName));
-  return { constraints, indexes };
+/** What this namespace owns and `spec` does not declare. */
+export const undeclaredPostgresObjects = (
+  catalog: PostgresCatalogSnapshot,
+  { namespace, checks, exclusions, expressionIndexes }: NormalizedPostgresSpec,
+) => {
+  const constraints = indexByTableAndName(
+    [...checks, ...exclusions],
+    (c) => c.table,
+    (c) => c.objectName,
+  );
+  const indexNames = new Set(expressionIndexes.map((i) => i.objectName));
+  return {
+    constraints: catalog.constraints.filter(
+      (c) =>
+        parseOwnedMarker(c.name, c.comment, namespace, c.constraintType) &&
+        constraints.entry(c.tableName, c.name)?.kind !== c.constraintType,
+    ),
+    indexes: catalog.indexes.filter(
+      (i) =>
+        parseOwnedMarker(i.name, i.comment, namespace, 'expressionIndex') &&
+        !indexNames.has(i.name),
+    ),
+  };
 };
 
 /**
@@ -156,6 +173,42 @@ export type PostgresSchemaIndexEntry = {
   readonly definition: string;
 };
 
+const fetchPostgresIndexEntries = async (
+  connection: SqlConnection,
+  schema: string,
+  indexName?: string,
+): Promise<Map<string, PostgresSchemaIndexEntry>> => {
+  const rows = await queryWithCanonicalSearchPath(
+    connection,
+    `
+      SELECT
+        t.relname AS "tableName",
+        i.relname AS "name",
+        ix.indisvalid AS "isValid",
+        ix.indisprimary AS "isPrimary",
+        pg_catalog.pg_get_indexdef(i.oid) AS "definition"
+      FROM _sp, pg_catalog.pg_index ix
+      JOIN pg_catalog.pg_class i ON i.oid = ix.indexrelid
+      JOIN pg_catalog.pg_class t ON t.oid = ix.indrelid
+      JOIN pg_catalog.pg_namespace n ON n.oid = i.relnamespace
+      WHERE _sp.applied IS NOT NULL
+        AND n.nspname = ${quoteSqlLiteral(schema)}
+        ${indexName === undefined ? '' : `AND i.relname = ${quoteSqlLiteral(indexName)}`}
+    `,
+  );
+  return new Map(
+    rows.map((row) => [
+      String(row.name),
+      {
+        tableName: String(row.tableName),
+        isValid: toBoolean(row.isValid),
+        isPrimary: toBoolean(row.isPrimary),
+        definition: String(row.definition),
+      },
+    ]),
+  );
+};
+
 /**
  * Fetch tables, all schema relation names, and ALL indexes (including primary-key indexes)
  * under canonical `search_path = 'pg_catalog'` for `prebuildPostgresConcurrentPrismaIndexes()`.
@@ -183,68 +236,15 @@ export const fetchPostgresSchemaPrebuildState = async (
     if (row.relkind === 'r' || row.relkind === 'p') tables.add(name);
   }
 
-  const indexRows = await queryWithCanonicalSearchPath(
-    connection,
-    `
-      SELECT
-        t.relname AS "tableName",
-        i.relname AS "name",
-        ix.indisvalid AS "isValid",
-        ix.indisprimary AS "isPrimary",
-        pg_catalog.pg_get_indexdef(i.oid) AS "definition"
-      FROM _sp, pg_catalog.pg_index ix
-      JOIN pg_catalog.pg_class i ON i.oid = ix.indexrelid
-      JOIN pg_catalog.pg_class t ON t.oid = ix.indrelid
-      JOIN pg_catalog.pg_namespace n ON n.oid = i.relnamespace
-      WHERE _sp.applied IS NOT NULL
-        AND n.nspname = ${schemaLiteral}
-    `,
-  );
-
-  const indexes = new Map<string, PostgresSchemaIndexEntry>();
-  for (const row of indexRows) {
-    indexes.set(String(row.name), {
-      tableName: String(row.tableName),
-      isValid: toBoolean(row.isValid),
-      isPrimary: toBoolean(row.isPrimary),
-      definition: String(row.definition),
-    });
-  }
-
-  return { tables, relationNames, indexes };
+  return { tables, relationNames, indexes: await fetchPostgresIndexEntries(connection, schema) };
 };
 
 export const fetchPostgresSingleIndex = async (
   connection: SqlConnection,
   schema: string,
   indexName: string,
-): Promise<PostgresSchemaIndexEntry | undefined> => {
-  const rows = await queryWithCanonicalSearchPath(
-    connection,
-    `
-      SELECT
-        t.relname AS "tableName",
-        ix.indisvalid AS "isValid",
-        ix.indisprimary AS "isPrimary",
-        pg_catalog.pg_get_indexdef(i.oid) AS "definition"
-      FROM _sp, pg_catalog.pg_index ix
-      JOIN pg_catalog.pg_class i ON i.oid = ix.indexrelid
-      JOIN pg_catalog.pg_class t ON t.oid = ix.indrelid
-      JOIN pg_catalog.pg_namespace n ON n.oid = i.relnamespace
-      WHERE _sp.applied IS NOT NULL
-        AND n.nspname = ${quoteSqlLiteral(schema)}
-        AND i.relname = ${quoteSqlLiteral(indexName)}
-    `,
-  );
-  const row = rows[0];
-  if (!row) return undefined;
-  return {
-    tableName: String(row.tableName),
-    isValid: toBoolean(row.isValid),
-    isPrimary: toBoolean(row.isPrimary),
-    definition: String(row.definition),
-  };
-};
+): Promise<PostgresSchemaIndexEntry | undefined> =>
+  (await fetchPostgresIndexEntries(connection, schema, indexName)).get(indexName);
 
 export const fetchPostgresIndexHasExpressions = async (
   connection: SqlConnection,

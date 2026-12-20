@@ -6,7 +6,7 @@ import { engineGlobals } from '@inixiative/globals';
 const DIST_DIR = join(import.meta.dir, '../dist');
 
 describe('built bundle ESM/CJS cross-entry interop', () => {
-  test('dist root and subpath bundles share engine globals, saved definitions, and DdlError instanceof', async () => {
+  test('dist root and subpath bundles share engine globals and DdlError instanceof', async () => {
     const rootEsmPath = join(DIST_DIR, 'index.js');
     const pgEsmPath = join(DIST_DIR, 'postgresql/index.js');
     const rootCjsPath = join(DIST_DIR, 'index.cjs');
@@ -34,16 +34,6 @@ describe('built bundle ESM/CJS cross-entry interop', () => {
         expect(defineDdl({ namespace: 'interop' }).composeMigrationSql(null, prismaSql)).toContain(
           'CREATE INDEX IF NOT EXISTS "User_x_idx"',
         );
-
-      const v1 = rootEsm.definePostgresDdl({ namespace: 'interop', extensions: [] });
-      const v2 = pgCjs.defineDdl({
-        namespace: 'interop',
-        extensions: ['pg_trgm'],
-        tables: { User: { checkConstraints: { nonneg: '"x" >= 0' } } },
-      });
-      const parts = v2.migrationSqlParts(v1.definition);
-      expect(parts.before).toContain('CREATE EXTENSION IF NOT EXISTS "pg_trgm";');
-      expect(parts.after).toContain('ADD CONSTRAINT "ixddl_interop_User_nonneg"');
 
       // Cross-bundle `instanceof DdlError` works via Symbol.hasInstance
       let caught: unknown;
