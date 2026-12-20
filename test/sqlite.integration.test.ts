@@ -175,6 +175,63 @@ describe('SQLite live integration (bun:sqlite)', () => {
     sqlite.close();
   });
 
+  test('an index moved to another table settles with prune, and says so without it', async () => {
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`CREATE TABLE "A" ("id" TEXT, "c" TEXT); CREATE TABLE "A_b" ("id" TEXT, "c" TEXT)`);
+    const conn = createSqliteConnection(sqlite);
+    const expressionIndexes = (key: string) => ({
+      expressionIndexes: { [key]: { expression: 'lower("c")' } },
+    });
+    const before = defineDdl({ namespace: 'app', tables: { A_b: expressionIndexes('c') } });
+    const after = defineDdl({ namespace: 'app', tables: { A: expressionIndexes('b_c') } });
+    await before.sync(conn);
+    expect((await after.verify(conn)).diagnostics.map((d) => d.code)).toEqual([
+      'missing',
+      'orphan',
+    ]);
+    await expect(after.sync(conn)).rejects.toMatchObject({ code: 'managedDrift' });
+    const synced = await after.sync(conn, { prune: true });
+    expect([synced.pruned, synced.created]).toEqual([['ixddl_app_A_b_c'], ['ixddl_app_A_b_c']]);
+    await after.verifyOrThrow(conn);
+    sqlite.close();
+  });
+
+  test('a namespace never takes over an index from one that differs only in case', async () => {
+    const sqlite = new Database(':memory:');
+    createBaseSchema(sqlite);
+    const conn = createSqliteConnection(sqlite);
+    const inNamespace = (namespace: string, expression: string) =>
+      defineDdl({ namespace, tables: { User: { expressionIndexes: { k: { expression } } } } });
+    const owner = inNamespace('app', 'lower("email")');
+    const other = inNamespace('App', 'upper("email")');
+    await owner.sync(conn);
+    expect((await other.verify(conn)).diagnostics.map((d) => d.code)).toEqual([
+      'unmanagedConflict',
+    ]);
+    await expect(other.sync(conn, { replaceChanged: true, prune: true })).rejects.toMatchObject({
+      code: 'unmanagedConflict',
+    });
+    expect(await other.dropManaged(conn)).toEqual([]);
+    await owner.verifyOrThrow(conn);
+    sqlite.close();
+  });
+
+  test('an owned index edited down to a plain column is replaced with replaceChanged', async () => {
+    const sqlite = new Database(':memory:');
+    createBaseSchema(sqlite);
+    const conn = createSqliteConnection(sqlite);
+    const ddl = defineDdl({
+      namespace: 'app',
+      tables: { User: { expressionIndexes: { k: { expression: 'lower("email")' } } } },
+    });
+    sqlite.exec(`CREATE INDEX "ixddl_app_User_k" ON "User" ("email")`);
+    expect((await ddl.verify(conn)).diagnostics.map((d) => d.code)).toEqual(['plainColumnIndex']);
+    await expect(ddl.sync(conn)).rejects.toMatchObject({ code: 'managedDrift' });
+    expect((await ddl.sync(conn, { replaceChanged: true })).replaced).toEqual(['ixddl_app_User_k']);
+    await ddl.verifyOrThrow(conn);
+    sqlite.close();
+  });
+
   test('rejects disguised plain-column expression index via PRAGMA index_xinfo', async () => {
     const sqlite = new Database(':memory:');
     createBaseSchema(sqlite);

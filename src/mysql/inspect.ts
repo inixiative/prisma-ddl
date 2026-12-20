@@ -1,7 +1,12 @@
 import { DdlError } from '../errors';
-import { managedPrefix, quoteMysqlLiteral } from '../naming';
-import { indexByTableAndName, parseOwnedMarker, TableObjectMap } from '../reconcile';
-import type { SqlConnection } from '../types';
+import { managedPrefix, type ParsedMarker, quoteMysqlLiteral } from '../naming';
+import {
+  indexByTableAndName,
+  type NormalizedCheck,
+  parseOwnedMarker,
+  TableObjectMap,
+} from '../reconcile';
+import type { NameHolder, SqlConnection } from '../types';
 import type { NormalizedMysqlExpressionIndex, NormalizedMysqlSpec } from './normalize';
 import { normalizeMysqlClause } from './render';
 
@@ -51,7 +56,6 @@ export const assertMysqlVersionSupports = (
   needsChecks: boolean,
   needsExpressionIndexes: boolean,
 ): {
-  readonly isMariaDb: boolean;
   readonly supportsChecks: boolean;
   readonly supportsExpressionIndexes: boolean;
 } => {
@@ -63,20 +67,10 @@ export const assertMysqlVersionSupports = (
     );
   }
   if (/mariadb/i.test(version)) {
-    const supportsChecks = isVersionAtLeast(parsed, [10, 2, 1]);
-    if (needsExpressionIndexes) {
-      throw new DdlError(
-        'unsupportedDialectFeature',
-        `MariaDB (${version}) does not support MySQL 8 functional index key parts; use generated columns instead`,
-      );
-    }
-    if (needsChecks && !supportsChecks) {
-      throw new DdlError(
-        'unsupportedDialectFeature',
-        `MariaDB (${version}) does not enforce CHECK constraints (requires MariaDB >= 10.2.1)`,
-      );
-    }
-    return { isMariaDb: true, supportsChecks, supportsExpressionIndexes: false };
+    throw new DdlError(
+      'unsupportedDialectFeature',
+      `MariaDB (${version}) is not supported: it has no DROP CHECK and no functional index key parts`,
+    );
   }
 
   const supportsChecks = isVersionAtLeast(parsed, [8, 0, 16]);
@@ -93,25 +87,10 @@ export const assertMysqlVersionSupports = (
       `MySQL ${version} does not support functional key part expression indexes (requires MySQL >= 8.0.13)`,
     );
   }
-  return { isMariaDb: false, supportsChecks, supportsExpressionIndexes };
+  return { supportsChecks, supportsExpressionIndexes };
 };
 
-export const indexMysqlCatalog = (catalog: MysqlCatalogSnapshot) => ({
-  checks: indexByTableAndName(
-    catalog.checks,
-    (c) => c.tableName,
-    (c) => c.name,
-    { caseInsensitive: true },
-  ),
-  indexes: indexByTableAndName(
-    catalog.indexes,
-    (i) => i.tableName,
-    (i) => i.name,
-    { caseInsensitive: true },
-  ),
-});
-
-export const matchesMysqlIndexKeyParts = (
+const matchesMysqlIndexKeyParts = (
   row: MysqlIndexRow,
   idx: NormalizedMysqlExpressionIndex,
 ): boolean => {
@@ -121,8 +100,8 @@ export const matchesMysqlIndexKeyParts = (
   return normalizeMysqlClause(part.value) === normalizeMysqlClause(idx.expression);
 };
 
-/** What this namespace owns and `spec` does not declare. */
-export const undeclaredMysqlObjects = (
+/** What this namespace owns and `spec` does not declare on that table. */
+export const orphanedMysqlObjects = (
   catalog: MysqlCatalogSnapshot,
   { namespace, checks, expressionIndexes }: NormalizedMysqlSpec,
 ) => {
@@ -151,6 +130,46 @@ export const undeclaredMysqlObjects = (
   };
 };
 
+/** Finds declared objects by name, or says what has the name instead. */
+export const makeMysqlLookup = (catalog: MysqlCatalogSnapshot, spec: NormalizedMysqlSpec) => {
+  // Check names are unique per database, index names per table; both ignore case.
+  const checks = new Map(catalog.checks.map((c) => [c.name.toLowerCase(), c]));
+  const indexes = indexByTableAndName(
+    catalog.indexes,
+    (i) => i.tableName,
+    (i) => i.name,
+    { caseInsensitive: true },
+  );
+  const orphaned = orphanedMysqlObjects(catalog, spec);
+
+  return {
+    check: (
+      item: NormalizedCheck,
+    ): { readonly row?: MysqlCheckRow; readonly heldBy?: NameHolder } => {
+      const row = checks.get(item.objectName.toLowerCase());
+      if (!row) return {};
+      if (orphaned.checks.includes(row)) return { heldBy: 'orphan' };
+      return row.name.startsWith(managedPrefix(spec.namespace)) ? { row } : { heldBy: 'unowned' };
+    },
+    index: (item: NormalizedMysqlExpressionIndex): MysqlIndexRow | undefined =>
+      indexes.entry(item.table, item.objectName),
+  };
+};
+
+export const matchesMysqlCheck = (row: MysqlCheckRow, check: NormalizedCheck): boolean =>
+  row.name === check.objectName &&
+  normalizeMysqlClause(row.clause) === normalizeMysqlClause(check.expression);
+
+export const mysqlIndexDrift = (
+  marker: ParsedMarker,
+  row: MysqlIndexRow,
+  idx: NormalizedMysqlExpressionIndex,
+): 'specDrift' | 'catalogDrift' | undefined => {
+  if (marker.specDigest !== idx.specDigest) return 'specDrift';
+  if (row.isUnique !== idx.unique || !matchesMysqlIndexKeyParts(row, idx)) return 'catalogDrift';
+  return undefined;
+};
+
 export const fetchMysqlCatalog = async (
   connection: SqlConnection,
   spec: NormalizedMysqlSpec,
@@ -175,18 +194,7 @@ export const fetchMysqlCatalog = async (
 
   let checks: MysqlCheckRow[] = [];
   if (capabilities.supportsChecks) {
-    const checkRows = capabilities.isMariaDb
-      ? await connection.query<Record<string, unknown>>(`
-          SELECT
-            TABLE_NAME AS tableName,
-            CONSTRAINT_NAME AS name,
-            'YES' AS enforced,
-            CHECK_CLAUSE AS clause
-          FROM information_schema.CHECK_CONSTRAINTS
-          WHERE CONSTRAINT_SCHEMA = ${schemaLiteral}
-          ORDER BY TABLE_NAME, CONSTRAINT_NAME
-        `)
-      : await connection.query<Record<string, unknown>>(`
+    const checkRows = await connection.query<Record<string, unknown>>(`
           SELECT
             tc.TABLE_NAME AS tableName,
             tc.CONSTRAINT_NAME AS name,

@@ -314,6 +314,41 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
     await interrupted.verifyOrThrow(conn);
     await interrupted.dropManaged(conn);
 
+    // The same generated name on two tables: User_x.y and User.x_y
+    await conn.execute(`CREATE TABLE "public"."User_x" ("id" TEXT, "email" TEXT)`);
+    const emailIndex = { expression: 'lower("email")' };
+    const beforeMove = defineDdl({
+      namespace: 'moved',
+      tables: { User_x: { expressionIndexes: { y: emailIndex } } },
+    });
+    const afterMove = defineDdl({
+      namespace: 'moved',
+      tables: { User: { expressionIndexes: { x_y: emailIndex } } },
+    });
+    await beforeMove.sync(conn);
+    expect((await afterMove.verify(conn)).diagnostics.map((d) => d.code)).toEqual([
+      'missing',
+      'orphan',
+    ]);
+    await expect(afterMove.sync(conn)).rejects.toMatchObject({ code: 'managedDrift' });
+    await afterMove.sync(conn, { prune: true });
+    await afterMove.verifyOrThrow(conn);
+    await afterMove.dropManaged(conn);
+
+    // An exclusion constraint needs its name free as an index name too
+    const exclusion = defineDdl({
+      namespace: 'held',
+      extensions: ['btree_gist'],
+      tables: { Invoice: { exclusionConstraints: { slot: { elements: ['"id" WITH ='] } } } },
+    });
+    await conn.execute(`CREATE INDEX "ixddl_held_Invoice_slot" ON "public"."Invoice" ("id")`);
+    expect((await exclusion.verify(conn)).diagnostics.map((d) => d.code)).toEqual([
+      'unmanagedConflict',
+    ]);
+    await expect(exclusion.sync(conn)).rejects.toMatchObject({ code: 'unmanagedConflict' });
+    await conn.execute(`DROP INDEX "public"."ixddl_held_Invoice_slot"`);
+    await conn.execute(`DROP TABLE "public"."User_x"`);
+
     // A key that changes kind keeps its name, so prune has to drop the old object first
     const slot = (table: object) =>
       defineDdl({ namespace: 'kind', extensions: ['btree_gist'], tables: { Invoice: table } });

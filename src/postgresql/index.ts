@@ -17,7 +17,11 @@ import {
   renderPostgresIndexMarkerBlock,
 } from './render';
 import { dropManagedPostgresDdl, ensurePostgresExtensions, syncPostgresDdl } from './sync';
-import type { PostgresComposeMigrationOptions, PostgresDdlHandle, PostgresDdlInput } from './types';
+import type {
+  PostgresComposeMigrationOptions,
+  PostgresDdlDefinition,
+  PostgresDdlHandle,
+} from './types';
 import { verifyPostgresDdl } from './verify';
 
 export type { PrismaDdlEngineGlobals } from '../engineGlobals';
@@ -35,8 +39,8 @@ export type {
 } from '../types';
 export type {
   PostgresComposeMigrationOptions,
+  PostgresDdlDefinition,
   PostgresDdlHandle,
-  PostgresDdlInput,
   PostgresExclusionConstraint,
   PostgresExpressionIndex,
   PostgresIndexMethod,
@@ -91,12 +95,12 @@ const renderPostgresDelta = (
 };
 
 /** Declare PostgreSQL DDL objects managed alongside Prisma (`extensions`, `checkConstraints`, `expressionIndexes`, `exclusionConstraints`). */
-export const defineDdl = (input: PostgresDdlInput): PostgresDdlHandle => {
+export const defineDdl = (input: PostgresDdlDefinition): PostgresDdlHandle => {
   const spec = normalizePostgresInput(input);
   const verify = (connection: Parameters<PostgresDdlHandle['verify']>[0]) =>
     verifyPostgresDdl(connection, spec);
 
-  const migrationSqlParts = (previous: PostgresDdlInput | null): MigrationSqlParts => {
+  const migrationSqlParts = (previous: PostgresDdlDefinition | null): MigrationSqlParts => {
     const prevSpec = previousSpecOf(previous, spec, normalizePostgresInput);
     const prevExtensions = new Set(prevSpec?.extensions ?? []);
     const newExtensions = spec.extensions
@@ -110,7 +114,7 @@ export const defineDdl = (input: PostgresDdlInput): PostgresDdlHandle => {
   };
 
   const composeMigrationSql = (
-    previous: PostgresDdlInput | null,
+    previous: PostgresDdlDefinition | null,
     prismaMigrationSql = '',
     options: PostgresComposeMigrationOptions = {},
   ): string => {

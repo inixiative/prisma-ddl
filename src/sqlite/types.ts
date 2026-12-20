@@ -22,7 +22,7 @@ export type SqliteTableDdl = {
   readonly expressionIndexes?: Readonly<Record<string, SqliteExpressionIndex>>;
 };
 
-export type SqliteDdlInput = {
+export type SqliteDdlDefinition = {
   /** Alphanumeric identifier namespace scoping managed object names. */
   readonly namespace: string;
   /** Table-scoped DDL objects keyed by physical table name. */
@@ -33,7 +33,7 @@ export type SqliteDdlHandle = {
   readonly dialect: 'sqlite';
   readonly namespace: string;
   /** The definition as plain JSON. Save it beside each migration to pass as the next one's `previous`. */
-  readonly definition: SqliteDdlInput;
+  readonly definition: SqliteDdlDefinition;
   /** Reconcile managed objects against a live SQLite database. */
   sync(connection: SqlConnection, options?: SyncOptions): Promise<SyncResult>;
   /** Read-only `sqlite_master` + `PRAGMA index_xinfo` verification. */
@@ -43,11 +43,11 @@ export type SqliteDdlHandle = {
   /** Drop all objects owned by this namespace. */
   dropManaged(connection: SqlConnection): Promise<readonly string[]>;
   /** Render `before` / `after` SQL delta from `previous` (or full baseline when `null`). */
-  migrationSqlParts(previous: SqliteDdlInput | null): MigrationSqlParts;
+  migrationSqlParts(previous: SqliteDdlDefinition | null): MigrationSqlParts;
   /**
    * Compose a migration or baseline SQL script combining Prisma SQL and managed DDL delta.
    * Automatically re-emits managed expression indexes on tables rebuilt by
    * Prisma's SQLite `RedefineTables` (`DROP TABLE` / `ALTER TABLE ... RENAME TO`) blocks.
    */
-  composeMigrationSql(previous: SqliteDdlInput | null, prismaMigrationSql?: string): string;
+  composeMigrationSql(previous: SqliteDdlDefinition | null, prismaMigrationSql?: string): string;
 };

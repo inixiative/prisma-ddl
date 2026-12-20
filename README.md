@@ -15,7 +15,7 @@ Declarative SQL DDL for the parts of a Prisma 7 database that `schema.prisma` ca
 - [Dialect support at a glance](#dialect-support-at-a-glance)
 - [Engine settings (PostgreSQL)](#engine-settings-postgresql)
 - [Appendix A: Object catalog](#appendix-a-object-catalog)
-  - [A.0 The spec: `defineDdl()` input](#a0-the-spec-defineddl-input)
+  - [A.0 The definition](#a0-the-definition)
   - [A.1 `extensions`](#a1-extensions)
   - [A.2 `checkConstraints`](#a2-checkconstraints)
   - [A.3 `expressionIndexes`](#a3-expressionindexes)
@@ -88,13 +88,13 @@ Re-running `prisma db push` keeps every managed object, and `prisma migrate diff
 ```ts
 // Baseline (first migration): Prisma's full diff plus every managed object.
 //   prisma migrate diff --from-empty --to-schema ./schema.prisma --script > prisma.sql
-const baselineSql = ddl.composeMigrationSql(null, prismaSql);
-writeFileSync('prisma/ddl.snapshot.json', JSON.stringify(ddl.definition, null, 2));
+const baselineSql = ddl.composeMigrationSql(null, prismaMigrationSql);
+writeFileSync('prisma/ddl.definition.json', JSON.stringify(ddl.definition, null, 2));
 
 // Every later migration: the definition saved by the previous one, and the SQL Prisma generated.
-const previous = JSON.parse(readFileSync('prisma/ddl.snapshot.json', 'utf8'));
+const previous = JSON.parse(readFileSync('prisma/ddl.definition.json', 'utf8'));
 const migrationSql = ddl.composeMigrationSql(previous, prismaMigrationSql);
-writeFileSync('prisma/ddl.snapshot.json', JSON.stringify(ddl.definition, null, 2));
+writeFileSync('prisma/ddl.definition.json', JSON.stringify(ddl.definition, null, 2));
 
 // Write the result to prisma/migrations/<name>/migration.sql, then:
 //   prisma migrate deploy
@@ -108,16 +108,16 @@ await ddl.verifyOrThrow(conn);
 | Object kind | PostgreSQL | MySQL | SQLite |
 | --- | --- | --- | --- |
 | `extensions` | Yes; never dropped automatically | Not supported | Not supported |
-| `checkConstraints` | Yes; `sync()` adds `NOT VALID` then `VALIDATE` by default | Yes; MySQL 8.0.16+ (MariaDB 10.2.1+); `NOT ENFORCED` is repaired | Not supported (needs a table rebuild) |
-| `expressionIndexes` | `btree` / `gin` / `gist` / `hash`, `unique` (btree only), `where`, `operatorClass`, optional `CONCURRENTLY` | Functional key part, `unique`; MySQL 8.0.13+; not MariaDB | Expression index, `unique`, `where` |
+| `checkConstraints` | Yes; `sync()` adds `NOT VALID` then `VALIDATE` by default | Yes; MySQL 8.0.16+; `NOT ENFORCED` is repaired | Not supported (needs a table rebuild) |
+| `expressionIndexes` | `btree` / `gin` / `gist` / `hash`, `unique` (btree only), `where`, `operatorClass`, optional `CONCURRENTLY` | Functional key part, `unique`; MySQL 8.0.13+ | Expression index, `unique`, `where` |
 | `exclusionConstraints` | Yes (`gist` / `spgist`, `where`) | Not supported | Not supported |
 | Ownership record | Marker in `COMMENT ON …` (spec digest + catalog digest) | Marker in index `COMMENT`; checks by name only | Name only |
 
-Version notes: the MySQL minimums are read from `SELECT VERSION()` at `sync()` / `verify()` time and fail with `unsupportedDialectFeature`. SQLite needs 3.9+ for expression indexes; the library does not check the SQLite version.
+Version notes: MariaDB is not supported (it has no `DROP CHECK` and no functional key parts). The MySQL minimums are read from `SELECT VERSION()` at `sync()` / `verify()` time and fail with `unsupportedDialectFeature`. SQLite needs 3.9+ for expression indexes; the library does not check the SQLite version.
 
 ## Engine settings (PostgreSQL)
 
-Two PostgreSQL-only switches change how statements run. Both can be overridden per call.
+Two PostgreSQL-only settings change how statements run. Both can be overridden per call.
 
 | Setting | Default | What it changes | Per-call override |
 | --- | --- | --- | --- |
@@ -138,9 +138,9 @@ await engineGlobals.withAsync({ 'prismaDdl.stagedCheckValidation': false }, () =
 
 ## Appendix A: Object catalog
 
-### A.0 The spec: `defineDdl()` input
+### A.0 The definition
 
-Each dialect's `defineDdl(input)` validates the spec immediately (bad input throws `DdlError` at definition time) and returns a frozen **handle** whose methods are listed in [Appendix B](#appendix-b-operations).
+Each dialect's `defineDdl(definition)` validates the definition immediately (bad input throws `DdlError` at definition time) and returns a frozen **handle** whose methods are listed in [Appendix B](#appendix-b-operations).
 
 | Key | Type | Default | PostgreSQL | MySQL | SQLite | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -187,9 +187,9 @@ defineDdl({ namespace: 'app', extensions: ['pg_trgm', 'btree_gist', 'postgis'] }
 | `ensureExtensions()` | Runs `CREATE EXTENSION IF NOT EXISTS "<name>";` for each extension, in order. Run it before `prisma db push`. The connecting role must be allowed to create the extension. |
 | `sync()` | Calls `ensureExtensions()` first, every time. |
 | `verify()` | Emits `missing` (kind `extension`) for each declared extension not in `pg_extension`. |
-| `composeMigrationSql()` / `migrationSqlParts()` | Puts `CREATE EXTENSION IF NOT EXISTS` in `before` for every extension in the current spec that is not in the previous definition (all of them for a baseline). |
+| `composeMigrationSql()` / `migrationSqlParts()` | Puts `CREATE EXTENSION IF NOT EXISTS` in `before` for every extension in the current definition that is not in the previous one (all of them for a baseline). |
 | `prebuildConcurrentPrismaIndexes()` | Calls `ensureExtensions()` first. |
-| Removal, `prune`, `dropManaged()` | **Never dropped.** Removing an extension from the spec emits nothing; other objects (or other apps) may depend on it. Drop it yourself if you mean to. |
+| Removal, `prune`, `dropManaged()` | **Never dropped.** Removing an extension from the definition emits nothing; other objects (or other apps) may depend on it. Drop it yourself if you mean to. |
 
 ```sql
 CREATE EXTENSION IF NOT EXISTS "pg_trgm";
@@ -248,7 +248,7 @@ Invoice: {
 **Per-dialect behavior.**
 
 - **PostgreSQL.** `sync()` stages new checks by default ([Engine settings](#engine-settings-postgresql)). The ownership marker is stamped right after `ADD CONSTRAINT … NOT VALID`, before `VALIDATE`, so if validation fails (existing rows violate the rule) the constraint stays in place as `NOT VALID`, still owned: new and updated rows are already checked, `verify()` reports `unvalidated`, and after you fix the rows the next `sync()` runs `VALIDATE` and reports it under `repaired`. The failed `sync()` throws the database's own error, not a `DdlError`.
-- **MySQL.** Checks are enforced from 8.0.16 (MariaDB from 10.2.1); older servers fail with `unsupportedDialectFeature`. A check switched to `NOT ENFORCED` (for example `ALTER TABLE … ALTER CHECK … NOT ENFORCED`) is reported as `notEnforced` and `sync()` repairs it by dropping and re-adding it, which re-validates every row. MySQL rewrites check text when it stores it (extra parentheses, backticks, `_utf8mb4` introducers, `->>` expanded to `json_unquote(json_extract(…))`); drift detection normalises both sides before comparing, so these rewrites are not drift. MySQL check names are unique per database and cannot carry a comment, so ownership is by generated name only.
+- **MySQL.** Checks are enforced from 8.0.16; older servers fail with `unsupportedDialectFeature`. A check switched to `NOT ENFORCED` (for example `ALTER TABLE … ALTER CHECK … NOT ENFORCED`) is reported as `notEnforced` and `sync()` repairs it by dropping and re-adding it, which re-validates every row. MySQL rewrites check text when it stores it (extra parentheses, backticks, `_utf8mb4` introducers, `->>` expanded to `json_unquote(json_extract(…))`); drift detection normalises both sides before comparing, so these rewrites are not drift. MySQL check names are unique per database and cannot carry a comment, so ownership is by generated name only.
 - **SQLite.** Not supported. SQLite's `ALTER TABLE` cannot add a `CHECK` constraint; adding one means rebuilding the table, which is Prisma's job. Declaring `checkConstraints` is a type error and throws `unsupportedDialectFeature`.
 
 **Operations.**
@@ -259,9 +259,9 @@ Invoice: {
 | `sync()`: matches | → `unchanged` | → `unchanged` |
 | `sync()`: `NOT VALID` / `NOT ENFORCED` but otherwise matches | `VALIDATE CONSTRAINT`, re-stamp → `repaired` | `DROP CHECK`, `ADD CONSTRAINT` → `repaired` |
 | `sync()`: declaration changed or edited out of band | `managedDrift` error; with `replaceChanged: true`: drop, then install as for missing → `replaced` | Same (`DROP CHECK`, `ADD CONSTRAINT`) |
-| `sync()`: same name exists without marker | `unmanagedConflict` error | (no marker possible; treated as owned) |
+| `sync()`: same name exists and is not ours | `unmanagedConflict` error | `unmanagedConflict` error when the stored name does not start with this namespace's prefix exactly; otherwise it counts as ours, because MySQL has no marker for checks |
 | `sync({ prune: true })` | Drops owned checks no longer declared → `pruned` | Drops checks whose name starts with `ixddl_<namespace>_` and are no longer declared → `pruned` |
-| `verify()` codes | `missing`, `unvalidated`, `unmanagedConflict`, `specDrift`, `catalogDrift`, `orphan` | `missing`, `notEnforced`, `catalogDrift`, `orphan` |
+| `verify()` codes | `missing`, `unvalidated`, `unmanagedConflict`, `specDrift`, `catalogDrift`, `orphan` | `missing`, `unmanagedConflict`, `notEnforced`, `catalogDrift`, `orphan` |
 | Migration `before` (removed or changed) | `ALTER TABLE … DROP CONSTRAINT IF EXISTS …;` | `ALTER TABLE … DROP CHECK …;` |
 | Migration `after` (added or changed) | `ALTER TABLE … ADD CONSTRAINT … CHECK (…);` (never `NOT VALID`) + marker block | `ALTER TABLE … ADD CONSTRAINT … CHECK (…);` |
 | `dropManaged()` | Drops every owned check | Drops every check whose name has the namespace prefix |
@@ -330,7 +330,7 @@ User: {
 **Per-dialect behavior.**
 
 - **PostgreSQL.** With `concurrentIndexes`, `sync()` uses `CREATE INDEX CONCURRENTLY` / `DROP INDEX CONCURRENTLY`. An interrupted concurrent build leaves an `INVALID` index; `verify()` reports `invalidIndex`, and the next `sync()` drops and rebuilds it (`repaired`) as long as it is unowned-but-uncommented (the state an interrupted build leaves) or carries this namespace's marker. This repair happens even without `replaceChanged`.
-- **MySQL.** Functional key parts need 8.0.13+. MariaDB has no functional key parts and fails with `unsupportedDialectFeature` (use a generated column in `schema.prisma` instead). No partial indexes.
+- **MySQL.** Functional key parts need 8.0.13+. No partial indexes.
 - **SQLite.** Supports `unique` and `where`. Expressions may only use deterministic functions and columns of the indexed table (SQLite rules).
 
 **Operations.**
@@ -341,8 +341,9 @@ User: {
 | `sync()`: matches | → `unchanged` | → `unchanged` | → `unchanged` |
 | `sync()`: `INVALID` | Drop + rebuild → `repaired` | n/a | n/a |
 | `sync()`: changed or edited out of band | `managedDrift`; with `replaceChanged`: drop then create → `replaced` | Same | Same |
-| `sync()`: same name taken by an unowned index | `unmanagedConflict` (no marker, or on another table) | `unmanagedConflict` (no marker; index names are per table in MySQL) | `unmanagedConflict` (on another table only; ownership is by name) |
-| `sync()`: owned index edited to have no expression key | `managedDrift`; with `replaceChanged`: drop then create → `replaced` | `plainColumnIndex` error | `plainColumnIndex` error |
+| `sync()`: same name taken by an unowned index | `unmanagedConflict` (no marker) | `unmanagedConflict` (no marker; index names are per table in MySQL) | `unmanagedConflict` (the stored name does not start with this namespace's prefix exactly) |
+| `sync()`: same name still held by an orphan, such as after a move to another table | `managedDrift`; with `prune`: drops it first → `pruned` and `created` | n/a for indexes; the same for a check | Same |
+| `sync()`: owned index edited to have no expression key | `managedDrift`; with `replaceChanged`: drop then create → `replaced` | Same | Same |
 | `sync({ prune: true })` | Drops owned indexes no longer declared | Drops marked indexes no longer declared | Drops prefixed indexes no longer declared |
 | `verify()` codes | `missing`, `invalidIndex`, `plainColumnIndex`, `unmanagedConflict`, `specDrift`, `catalogDrift`, `orphan` | `missing`, `plainColumnIndex`, `unmanagedConflict`, `specDrift`, `catalogDrift`, `orphan` | `missing`, `plainColumnIndex`, `unmanagedConflict`, `catalogDrift`, `orphan` |
 | Migration `before` | `DROP INDEX IF EXISTS "schema"."name";` | `DROP INDEX … ON …;` | `DROP INDEX IF EXISTS "name";` |
@@ -417,7 +418,7 @@ ALTER TABLE "public"."Booking" ADD CONSTRAINT "ixddl_app_Booking_noRoomOverlap" 
 | `verifyOrThrow(conn)` | Yes | Yes | Yes | `Promise<void>` |
 | `dropManaged(conn)` | Yes | Yes | Yes | `Promise<readonly string[]>` (dropped names) |
 | `migrationSqlParts(previous)` | Yes | Yes | Yes | `{ before: string; after: string }` |
-| `composeMigrationSql(previous, prismaSql?, options?)` | Yes (`options: { concurrentIndexes? }`) | Yes (no `options`) | Yes (no `options`) | `string` |
+| `composeMigrationSql(previous, prismaMigrationSql?, options?)` | Yes (`options: { concurrentIndexes? }`) | Yes (no `options`) | Yes (no `options`) | `string` |
 | `prebuildConcurrentPrismaIndexes(conn, pendingMigrationSqls)` | Yes | — | — | `Promise<{ created; repaired; skipped }>` |
 
 Handle properties: `dialect`, `namespace`; `schema` (PostgreSQL always, MySQL when given); `extensions` (PostgreSQL); `definition`, the input as plain JSON, to save as the next migration's `previous`.
@@ -441,11 +442,11 @@ Order: `ensureExtensions` (PostgreSQL), then `prune`, then checks, expression in
 
 `verify` reads the catalog and returns `{ ok, diagnostics }`. It makes no changes. Each diagnostic is `{ code, kind, name, table?, message }`, where `kind` is one of `extension`, `check`, `expressionIndex`, `exclusion`. Codes are listed in [Appendix D](#appendix-d-diagnostic-codes). `verifyOrThrow` throws `DdlError('verificationFailed')` whose message lists every diagnostic as `[code] message`.
 
-### `migrationSqlParts(previous)` and `composeMigrationSql(previous, prismaSql?, options?)`
+### `migrationSqlParts(previous)` and `composeMigrationSql(previous, prismaMigrationSql?, options?)`
 
-Both compute the delta between `previous` and the current spec; `previous = null` means "everything", for a baseline.
+Both compute the delta between `previous` and the current definition; `previous = null` means "everything", for a baseline.
 
-`previous` is a definition for the same dialect: `ddl.definition` from an earlier version of the spec, live or parsed back from JSON. `null` means there is none. The dialect is not recorded in it, so keep one file per database. A different `namespace` or `schema` throws `invalidDefinition`.
+`previous` is a definition for the same dialect: `ddl.definition` from the last migration, live or parsed back from JSON. `null` means there is none. The dialect is not recorded in it, so keep one file per database. A different `namespace` or `schema` throws `invalidDefinition`.
 
 | Change between `previous` and now | `before` (runs before Prisma's SQL) | `after` (runs after Prisma's SQL) |
 | --- | --- | --- |
@@ -497,12 +498,12 @@ ixddl_app_Audit_Log_check_1ece522f                                (table "Audit-
 
 - Characters outside `[A-Za-z0-9_]` in the table name or key become `_`, and an 8-hex SHA-256 suffix is added so `Audit-Log` and `Audit_Log` stay distinct.
 - If the name exceeds the dialect limit (PostgreSQL 63 bytes, MySQL 64, SQLite 128), the head is truncated and the same hash suffix is added. If the namespace alone leaves no room, `defineDdl` throws `invalidDefinition`.
-- MySQL and SQLite ignore case in these names, and the library matches them the same way: changing only the case of a key is a changed object, not a new one.
+- MySQL and SQLite ignore case in these names, and the library matches them the same way: changing only the case of a key is a changed object, not a new one. Namespaces are matched exactly, so `app` and `App` never touch each other's objects, though they cannot both use the same table and key.
 - Namespaces cannot contain `_`, so the prefix `ixddl_<namespace>_` of one namespace is never a prefix of another's.
 
 ### Markers
 
-Where the database can store a comment, the library records ownership and the declared spec:
+Where the database can store a comment, the library records ownership and a digest of the declaration:
 
 ```
 prisma-ddl:v1:<namespace>:<kind>:<key>:<specDigest>[:<catalogDigest>]
@@ -546,8 +547,8 @@ The dollar-quote tag changes (`$ixddl_1$`, …) if the body would contain the de
 | --- | --- |
 | **Spec drift** | The owned object was created from a different declaration (marker's `specDigest` differs). You changed the spec. |
 | **Catalog drift** | The declaration matches but the object itself was changed outside the library (PostgreSQL: catalog digest differs; MySQL and SQLite: the stored definition no longer matches the expected one). |
-| **Unmanaged conflict** | An object with the generated name exists but the library does not own it (no marker, another namespace's marker, wrong kind, or on another table). The library never modifies or drops it. |
-| **Orphan** | An object this namespace owns that is no longer declared. Reported by `verify()`, removed only by `sync({ prune: true })` or `dropManaged()`. |
+| **Unmanaged conflict** | An object with the generated name exists but the library does not own it (no marker, or another namespace's). The library never modifies or drops it. |
+| **Orphan** | An object this namespace owns that is no longer declared on that table. Reported by `verify()`, removed only by `sync({ prune: true })` or `dropManaged()`. |
 
 Extensions are not owned objects: they have no marker, are never orphans, and are never dropped.
 
@@ -559,14 +560,14 @@ Extensions are not owned objects: they have no marker, are never orphans, and ar
 
 | Code | Meaning | Kinds and dialects that emit it | What `sync()` does |
 | --- | --- | --- | --- |
-| `missing` | Declared object not found. | All kinds; `extension` on PostgreSQL. | Creates it (`created`). Extensions: `CREATE EXTENSION IF NOT EXISTS`. |
-| `specDrift` | Owned object built from a different declaration. | PostgreSQL `check`, `expressionIndex`, `exclusion`; MySQL `expressionIndex` (marker digest or uniqueness differs). | Throws `managedDrift`; with `replaceChanged: true` replaces it (`replaced`). |
-| `catalogDrift` | Object changed outside the library. | PostgreSQL `check`, `expressionIndex`, `exclusion`; MySQL `check` (clause), `expressionIndex` (key parts); SQLite `expressionIndex` (stored SQL). | Throws `managedDrift`; with `replaceChanged: true` replaces it (`replaced`). |
+| `missing` | Declared object not found. An orphan may still have its name. | All kinds; `extension` on PostgreSQL. | Creates it (`created`). If an orphan has the name: `managedDrift`, or with `prune: true` drops the orphan first. Extensions: `CREATE EXTENSION IF NOT EXISTS`. |
+| `specDrift` | Owned object built from a different declaration. | PostgreSQL `check`, `expressionIndex`, `exclusion`; MySQL `expressionIndex` (marker digest). | Throws `managedDrift`; with `replaceChanged: true` replaces it (`replaced`). |
+| `catalogDrift` | Object changed outside the library. | PostgreSQL `check`, `expressionIndex`, `exclusion`; MySQL `check` (clause or letter case of the key), `expressionIndex` (key parts or uniqueness); SQLite `expressionIndex` (stored SQL). | Throws `managedDrift`; with `replaceChanged: true` replaces it (`replaced`). |
 | `unvalidated` | Check exists as `NOT VALID`. | PostgreSQL `check`. | If otherwise unchanged: `VALIDATE CONSTRAINT` + re-stamp (`repaired`). Fails with the database error if rows still violate it. |
 | `notEnforced` | Check is `NOT ENFORCED`. | MySQL `check`. | If the clause matches: drop + re-add (`repaired`). |
 | `invalidIndex` | Index is `INVALID` (`indisvalid = false`), usually after an interrupted `CONCURRENTLY` build. | PostgreSQL `expressionIndex`. | Drops and rebuilds it (`repaired`), even without `replaceChanged`. |
-| `plainColumnIndex` | Owned index has no expression key. | `expressionIndex`, all dialects. | PostgreSQL: `managedDrift`, or `replaced` with `replaceChanged: true`. MySQL and SQLite: throws `DdlError('plainColumnIndex')`. |
-| `unmanagedConflict` | Name taken by an object the library does not own, or an index of that name is on another table. | PostgreSQL `check`, `expressionIndex`, `exclusion`; MySQL `expressionIndex`; SQLite `expressionIndex` (on another table). | Throws `DdlError('unmanagedConflict')`. Rename the key or remove the other object. |
+| `plainColumnIndex` | Owned index has no expression key. | `expressionIndex`, all dialects. | Throws `managedDrift`; with `replaceChanged: true` replaces it (`replaced`). |
+| `unmanagedConflict` | Name taken by an object the library does not own. | PostgreSQL `check`, `expressionIndex`, `exclusion`; MySQL `check`, `expressionIndex`; SQLite `expressionIndex`. | Throws `DdlError('unmanagedConflict')`. Rename the key or remove the other object. |
 | `orphan` | Owned object no longer declared. | PostgreSQL `check`, `exclusion`, `expressionIndex`; MySQL `check`, `expressionIndex`; SQLite `expressionIndex`. | Nothing by default; dropped with `prune: true` (`pruned`). |
 
 ---
@@ -577,10 +578,10 @@ Every error the library raises itself is a `DdlError` with a `code` (`DdlErrorCo
 
 | Code | Thrown when | How to fix |
 | --- | --- | --- |
-| `invalidDefinition` | The spec is malformed: an unknown key; bad namespace; empty or NUL-containing SQL; object key not matching `^[A-Za-z_][A-Za-z0-9_$]*$`; unknown index or exclusion `method`; `unique` with a non-`btree` PostgreSQL method; empty `elements`; duplicate generated names; namespace too long for the identifier limit; MySQL index comment over 1024 bytes. Also: an unknown `sync()` or `composeMigrationSql()` option; a previous definition with another namespace or schema; MySQL connection with no `DATABASE()` and no `schema`; non-string Prisma SQL; a `prismaDdl` engine setting that is not a boolean. | Correct the spec or the call. The message names the offending path (`tables.User.expressionIndexes.emailLower…`). |
-| `unsupportedDialectFeature` | A key or option only another dialect supports: `extensions` / `exclusionConstraints` outside PostgreSQL, `checkConstraints` on SQLite, `where` on MySQL indexes, `concurrentIndexes` passed to MySQL or SQLite `sync()`. Also an unparseable MySQL version, MySQL below 8.0.16 with checks or below 8.0.13 with expression indexes, MariaDB below 10.2.1 with checks, MariaDB with expression indexes. | Remove the option, or upgrade the server. |
-| `plainColumnIndex` | An expression index turned out to be a plain-column index (the library drops it again), or on MySQL and SQLite an existing owned index has no expression key. | Declare plain-column indexes in `schema.prisma`. |
-| `unmanagedConflict` | An object of the generated name exists but is not owned by this namespace, or is on another table. `prebuildConcurrentPrismaIndexes` also throws it for an existing index or relation that conflicts with a pending index. | Rename the object key, or drop or rename the other object. The library never takes over objects it did not create. |
+| `invalidDefinition` | The definition is malformed: an unknown key; bad namespace; empty or NUL-containing SQL; object key not matching `^[A-Za-z_][A-Za-z0-9_$]*$`; unknown index or exclusion `method`; `unique` with a non-`btree` PostgreSQL method; empty `elements`; duplicate generated names; namespace too long for the identifier limit; MySQL index comment over 1024 bytes. Also: an unknown `sync()` option, or on PostgreSQL an unknown `composeMigrationSql()` option; a previous definition with another namespace or schema; MySQL connection with no `DATABASE()` and no `schema`; non-string Prisma SQL; a `prismaDdl` engine setting that is not a boolean. | Correct the spec or the call. The message names the offending path (`tables.User.expressionIndexes.emailLower…`). |
+| `unsupportedDialectFeature` | A key or option only another dialect supports: `extensions` / `exclusionConstraints` outside PostgreSQL, `checkConstraints` on SQLite, `where` on MySQL indexes, `concurrentIndexes` passed to MySQL or SQLite `sync()`. Also an unparseable MySQL version, MySQL below 8.0.16 with checks or below 8.0.13 with expression indexes, or any MariaDB. | Remove the option, or upgrade the server. |
+| `plainColumnIndex` | An expression index turned out to be a plain-column index; the library drops it again. | Declare plain-column indexes in `schema.prisma`. |
+| `unmanagedConflict` | An object of the generated name exists but is not owned by this namespace. `prebuildConcurrentPrismaIndexes` also throws it for an existing index or relation that conflicts with a pending index. | Rename the object key, or drop or rename the other object. The library never takes over objects it did not create. |
 | `managedDrift` | `sync()` found an owned object whose declaration changed or that was edited out of band, and `replaceChanged` is `false`. | Run `sync({ replaceChanged: true })` if the change is intended, or restore the spec. |
 | `verificationFailed` | `verifyOrThrow()` found at least one diagnostic. | Read the listed codes ([Appendix D](#appendix-d-diagnostic-codes)); most are fixed by `sync()`, some need `replaceChanged` or `prune`. |
 
@@ -658,9 +659,9 @@ export const conn: SqlConnection = {
 
 | Entry point | Values | Notable types |
 | --- | --- | --- |
-| `@inixiative/prisma-ddl/postgresql` | `defineDdl`, `DdlError`, `prepareConcurrentMigrationSql` | `PostgresDdlInput`, `PostgresTableDdl`, `PostgresExpressionIndex`, `PostgresExclusionConstraint`, `PostgresIndexMethod`, `PostgresSyncOptions`, `PostgresComposeMigrationOptions`, `PostgresDdlHandle`, `PrebuildConcurrentResult`, `PrismaDdlEngineGlobals` |
-| `@inixiative/prisma-ddl/mysql` | `defineDdl`, `DdlError` | `MysqlDdlInput`, `MysqlTableDdl`, `MysqlExpressionIndex`, `MysqlDdlHandle` |
-| `@inixiative/prisma-ddl/sqlite` | `defineDdl`, `DdlError` | `SqliteDdlInput`, `SqliteTableDdl`, `SqliteExpressionIndex`, `SqliteDdlHandle` |
+| `@inixiative/prisma-ddl/postgresql` | `defineDdl`, `DdlError`, `prepareConcurrentMigrationSql` | `PostgresDdlDefinition`, `PostgresTableDdl`, `PostgresExpressionIndex`, `PostgresExclusionConstraint`, `PostgresIndexMethod`, `PostgresSyncOptions`, `PostgresComposeMigrationOptions`, `PostgresDdlHandle`, `PrebuildConcurrentResult`, `PrismaDdlEngineGlobals` |
+| `@inixiative/prisma-ddl/mysql` | `defineDdl`, `DdlError` | `MysqlDdlDefinition`, `MysqlTableDdl`, `MysqlExpressionIndex`, `MysqlDdlHandle` |
+| `@inixiative/prisma-ddl/sqlite` | `defineDdl`, `DdlError` | `SqliteDdlDefinition`, `SqliteTableDdl`, `SqliteExpressionIndex`, `SqliteDdlHandle` |
 | `@inixiative/prisma-ddl` | `definePostgresDdl`, `defineMysqlDdl`, `defineSqliteDdl`, `DdlError`, `prepareConcurrentMigrationSql` | All of the above |
 
 Every subpath also exports the shared types `DdlErrorCode`, `DdlDiagnostic`, `DdlDiagnosticCode`, `DdlObjectKind`, `VerifyResult`, `SyncOptions`, `SyncResult`, `MigrationSqlParts`, and `SqlConnection` (the root adds `DdlDialect`).

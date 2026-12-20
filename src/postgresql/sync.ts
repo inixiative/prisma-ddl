@@ -7,12 +7,13 @@ import {
   POSTGRES_ONLY_SYNC_OPTION_KEYS,
   parseOwnedMarker,
 } from '../reconcile';
-import type { DdlObjectKind, SqlConnection, SyncResult } from '../types';
+import type { DdlObjectKind, NameHolder, SqlConnection, SyncResult } from '../types';
 import {
   fetchPostgresCatalog,
   fetchPostgresIndexHasExpressions,
-  indexPostgresCatalog,
-  undeclaredPostgresObjects,
+  makePostgresLookup,
+  orphanedPostgresObjects,
+  postgresDrift,
 } from './inspect';
 import type {
   NormalizedPostgresExclusion,
@@ -20,7 +21,6 @@ import type {
   NormalizedPostgresSpec,
 } from './normalize';
 import {
-  postgresCatalogDigest,
   renderPostgresCheckAddSql,
   renderPostgresCheckValidateSql,
   renderPostgresConstraintDropSql,
@@ -101,9 +101,10 @@ const reconcileOwnedPostgresObject = async (params: {
   readonly name: string;
   readonly kind: DdlObjectKind;
   readonly namespace: string;
-  readonly expectedSpecDigest: string;
   readonly replaceChanged: boolean;
+  readonly item: { readonly specDigest: string };
   readonly existing: { readonly comment: string | null; readonly definition: string } | undefined;
+  readonly heldBy: NameHolder | undefined;
   readonly onCreate: () => Promise<void>;
   readonly dropSql: string;
   readonly onRepair?: () => Promise<boolean>;
@@ -114,7 +115,19 @@ const reconcileOwnedPostgresObject = async (params: {
     readonly unchanged: string[];
   };
 }): Promise<void> => {
-  const { existing, name, kind, namespace, expectedSpecDigest, replaceChanged, buckets } = params;
+  const { existing, name, kind, namespace, replaceChanged, buckets } = params;
+  if (params.heldBy === 'orphan') {
+    throw new DdlError(
+      'managedDrift',
+      `${params.label}: '${name}' is still the name of an object that is no longer declared (pass { prune: true } to drop it)`,
+    );
+  }
+  if (params.heldBy === 'unowned') {
+    throw new DdlError(
+      'unmanagedConflict',
+      `${params.label}: '${name}' is the name of an index this namespace does not own`,
+    );
+  }
   if (!existing) {
     await params.onCreate();
     buckets.created.push(name);
@@ -127,11 +140,7 @@ const reconcileOwnedPostgresObject = async (params: {
       `${params.label} '${name}' already exists without prisma-ddl ownership`,
     );
   }
-  const matches =
-    marker.specDigest === expectedSpecDigest &&
-    marker.catalogDigest === postgresCatalogDigest(existing.definition);
-
-  if (matches) {
+  if (!postgresDrift(marker, existing, params.item)) {
     if (params.onRepair && (await params.onRepair())) {
       buckets.repaired.push(name);
       return;
@@ -150,14 +159,13 @@ const reconcileOwnedPostgresObject = async (params: {
   buckets.replaced.push(name);
 };
 
-/** Drop what this namespace owns and `spec` does not declare. */
-const dropUndeclaredPostgresDdl = async (
+const dropOrphanedPostgresDdl = async (
   connection: SqlConnection,
   spec: NormalizedPostgresSpec,
   concurrent: boolean,
 ): Promise<readonly string[]> => {
   const catalog = await fetchPostgresCatalog(connection, spec.schema);
-  const { indexes, constraints } = undeclaredPostgresObjects(catalog, spec);
+  const { indexes, constraints } = orphanedPostgresObjects(catalog, spec);
   for (const i of indexes)
     await connection.execute(renderPostgresIndexDropSql(spec.schema, i.name, concurrent));
   for (const c of constraints)
@@ -178,9 +186,9 @@ export const syncPostgresDdl = async (
 
   await ensurePostgresExtensions(connection, spec);
   // why: an object that moved or changed kind can only take its name once the old one is dropped.
-  const pruned = options.prune ? await dropUndeclaredPostgresDdl(connection, spec, concurrent) : [];
+  const pruned = options.prune ? await dropOrphanedPostgresDdl(connection, spec, concurrent) : [];
   const catalog = await fetchPostgresCatalog(connection, spec.schema);
-  const indexed = indexPostgresCatalog(catalog);
+  const lookup = makePostgresLookup(catalog, spec);
 
   const buckets = {
     created: [] as string[],
@@ -190,16 +198,17 @@ export const syncPostgresDdl = async (
   };
 
   for (const check of spec.checks) {
-    const existing = indexed.constraints.entry(check.table, check.objectName);
+    const { row: existing, heldBy } = lookup.constraint(check);
     await reconcileOwnedPostgresObject({
       connection,
       label: `Check constraint on '${check.table}'`,
       name: check.objectName,
       kind: 'check',
       namespace: spec.namespace,
-      expectedSpecDigest: check.specDigest,
+      item: check,
       replaceChanged,
       existing,
+      heldBy,
       onCreate: () => installPostgresCheck(connection, spec, check, stagedCheckValidation),
       onRepair: async () => {
         if (!existing || existing.validated) return false;
@@ -215,13 +224,7 @@ export const syncPostgresDdl = async (
   }
 
   for (const idx of spec.expressionIndexes) {
-    const existing = indexed.indexes.get(idx.objectName);
-    if (existing && existing.tableName !== idx.table) {
-      throw new DdlError(
-        'unmanagedConflict',
-        `Index '${idx.objectName}' already exists on different table '${existing.tableName}'`,
-      );
-    }
+    const { row: existing, heldBy } = lookup.index(idx);
     if (existing && !existing.isValid) {
       // Interrupted CONCURRENTLY builds leave `comment === null` before marker stamping; still reject foreign non-null comments.
       if (
@@ -244,9 +247,10 @@ export const syncPostgresDdl = async (
       name: idx.objectName,
       kind: 'expressionIndex',
       namespace: spec.namespace,
-      expectedSpecDigest: idx.specDigest,
+      item: idx,
       replaceChanged,
       existing,
+      heldBy,
       onCreate: () => installPostgresExpressionIndex(connection, spec, idx, concurrent),
       dropSql: renderPostgresIndexDropSql(spec.schema, idx.objectName, concurrent),
       buckets,
@@ -254,16 +258,17 @@ export const syncPostgresDdl = async (
   }
 
   for (const excl of spec.exclusions) {
-    const existing = indexed.constraints.entry(excl.table, excl.objectName);
+    const { row: existing, heldBy } = lookup.constraint(excl);
     await reconcileOwnedPostgresObject({
       connection,
       label: `Exclusion constraint on '${excl.table}'`,
       name: excl.objectName,
       kind: 'exclusion',
       namespace: spec.namespace,
-      expectedSpecDigest: excl.specDigest,
+      item: excl,
       replaceChanged,
       existing,
+      heldBy,
       onCreate: () => installPostgresExclusion(connection, spec, excl),
       dropSql: renderPostgresConstraintDropSql(spec.schema, excl.table, excl.objectName),
       buckets,
@@ -283,7 +288,7 @@ export const dropManagedPostgresDdl = (
   connection: SqlConnection,
   spec: NormalizedPostgresSpec,
 ): Promise<readonly string[]> =>
-  dropUndeclaredPostgresDdl(
+  dropOrphanedPostgresDdl(
     connection,
     { ...spec, checks: [], expressionIndexes: [], exclusions: [] },
     false,

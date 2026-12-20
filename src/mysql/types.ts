@@ -18,7 +18,7 @@ export type MysqlTableDdl = {
   readonly expressionIndexes?: Readonly<Record<string, MysqlExpressionIndex>>;
 };
 
-export type MysqlDdlInput = {
+export type MysqlDdlDefinition = {
   /** Alphanumeric identifier namespace scoping managed object names & ownership markers. */
   readonly namespace: string;
   /** Optional database/schema name (defaults to the connection's `DATABASE()`). */
@@ -32,7 +32,7 @@ export type MysqlDdlHandle = {
   readonly namespace: string;
   readonly schema?: string;
   /** The definition as plain JSON. Save it beside each migration to pass as the next one's `previous`. */
-  readonly definition: MysqlDdlInput;
+  readonly definition: MysqlDdlDefinition;
   /** Reconcile managed objects against a live MySQL 8 database. */
   sync(connection: SqlConnection, options?: SyncOptions): Promise<SyncResult>;
   /** Read-only `information_schema` verification (presence, enforcement, drift, expressions, orphans). */
@@ -42,7 +42,7 @@ export type MysqlDdlHandle = {
   /** Drop all objects owned by this namespace. */
   dropManaged(connection: SqlConnection): Promise<readonly string[]>;
   /** Render `before` / `after` SQL delta from `previous` (or full baseline when `null`). */
-  migrationSqlParts(previous: MysqlDdlInput | null): MigrationSqlParts;
+  migrationSqlParts(previous: MysqlDdlDefinition | null): MigrationSqlParts;
   /** Compose a migration or baseline SQL script combining Prisma SQL and managed DDL delta. */
-  composeMigrationSql(previous: MysqlDdlInput | null, prismaMigrationSql?: string): string;
+  composeMigrationSql(previous: MysqlDdlDefinition | null, prismaMigrationSql?: string): string;
 };

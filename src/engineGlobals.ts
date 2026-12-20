@@ -20,7 +20,7 @@ declare module '@inixiative/globals' {
 /** This library's settings in `engineGlobals`. Exported so the built types keep the declaration above. */
 export type PrismaDdlEngineGlobals = EngineGlobalDefaults<'prismaDdl'>;
 
-const assertBoolean = (setting: string) => (value: unknown) => {
+const makeBooleanValidator = (setting: string) => (value: unknown) => {
   if (typeof value !== 'boolean')
     throw new DdlError('invalidDefinition', `prismaDdl.${setting} must be a boolean`);
 };
@@ -29,7 +29,7 @@ registerEngineGlobals(
   'prismaDdl',
   { concurrentIndexes: false, stagedCheckValidation: true },
   {
-    concurrentIndexes: assertBoolean('concurrentIndexes'),
-    stagedCheckValidation: assertBoolean('stagedCheckValidation'),
+    concurrentIndexes: makeBooleanValidator('concurrentIndexes'),
+    stagedCheckValidation: makeBooleanValidator('stagedCheckValidation'),
   },
 );

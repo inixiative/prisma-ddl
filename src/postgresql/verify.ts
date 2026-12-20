@@ -1,8 +1,18 @@
 import { parseOwnedMarker } from '../reconcile';
-import type { DdlDiagnostic, DdlObjectKind, SqlConnection, VerifyResult } from '../types';
-import { fetchPostgresCatalog, indexPostgresCatalog, undeclaredPostgresObjects } from './inspect';
+import type {
+  DdlDiagnostic,
+  DdlObjectKind,
+  NameHolder,
+  SqlConnection,
+  VerifyResult,
+} from '../types';
+import {
+  fetchPostgresCatalog,
+  makePostgresLookup,
+  orphanedPostgresObjects,
+  postgresDrift,
+} from './inspect';
 import type { NormalizedPostgresSpec } from './normalize';
-import { postgresCatalogDigest } from './render';
 
 const verifyOwnedPostgresObject = (params: {
   readonly diagnostics: DdlDiagnostic[];
@@ -11,11 +21,22 @@ const verifyOwnedPostgresObject = (params: {
   readonly name: string;
   readonly table: string;
   readonly namespace: string;
-  readonly expectedSpecDigest: string;
+  readonly item: { readonly specDigest: string };
+  readonly heldBy: NameHolder | undefined;
   readonly row: { readonly comment: string | null; readonly definition: string } | undefined;
   readonly extraChecks?: () => void;
 }): void => {
-  const { diagnostics, label, kind, name, table, namespace, expectedSpecDigest, row } = params;
+  const { diagnostics, label, kind, name, table, namespace, row } = params;
+  if (params.heldBy === 'unowned') {
+    diagnostics.push({
+      code: 'unmanagedConflict',
+      kind,
+      name,
+      table,
+      message: `${label} '${name}': an index this namespace does not own has that name`,
+    });
+    return;
+  }
   if (!row) {
     diagnostics.push({
       code: 'missing',
@@ -38,21 +59,17 @@ const verifyOwnedPostgresObject = (params: {
     return;
   }
   params.extraChecks?.();
-  if (marker.specDigest !== expectedSpecDigest) {
+  const drift = postgresDrift(marker, row, params.item);
+  if (drift) {
     diagnostics.push({
-      code: 'specDrift',
+      code: drift,
       kind,
       name,
       table,
-      message: `${label} '${name}' spec digest differs from database`,
-    });
-  } else if (marker.catalogDigest !== postgresCatalogDigest(row.definition)) {
-    diagnostics.push({
-      code: 'catalogDrift',
-      kind,
-      name,
-      table,
-      message: `${label} '${name}' catalog definition was modified out of band`,
+      message:
+        drift === 'specDrift'
+          ? `${label} '${name}' spec digest differs from database`
+          : `${label} '${name}' catalog definition was modified out of band`,
     });
   }
 };
@@ -62,7 +79,7 @@ export const verifyPostgresDdl = async (
   spec: NormalizedPostgresSpec,
 ): Promise<VerifyResult> => {
   const catalog = await fetchPostgresCatalog(connection, spec.schema);
-  const indexed = indexPostgresCatalog(catalog);
+  const lookup = makePostgresLookup(catalog, spec);
   const diagnostics: DdlDiagnostic[] = [];
 
   for (const ext of spec.extensions) {
@@ -77,7 +94,7 @@ export const verifyPostgresDdl = async (
   }
 
   for (const check of spec.checks) {
-    const row = indexed.constraints.entry(check.table, check.objectName);
+    const { row, heldBy } = lookup.constraint(check);
     verifyOwnedPostgresObject({
       diagnostics,
       label: 'Check constraint',
@@ -85,7 +102,8 @@ export const verifyPostgresDdl = async (
       name: check.objectName,
       table: check.table,
       namespace: spec.namespace,
-      expectedSpecDigest: check.specDigest,
+      item: check,
+      heldBy,
       row,
       extraChecks: () => {
         if (row && !row.validated) {
@@ -102,17 +120,7 @@ export const verifyPostgresDdl = async (
   }
 
   for (const idx of spec.expressionIndexes) {
-    const row = indexed.indexes.get(idx.objectName);
-    if (row && row.tableName !== idx.table) {
-      diagnostics.push({
-        code: 'unmanagedConflict',
-        kind: 'expressionIndex',
-        name: idx.objectName,
-        table: idx.table,
-        message: `Index '${idx.objectName}' exists on different table '${row.tableName}'`,
-      });
-      continue;
-    }
+    const { row, heldBy } = lookup.index(idx);
     if (row && !row.isValid && row.comment === null) {
       diagnostics.push({
         code: 'invalidIndex',
@@ -130,7 +138,8 @@ export const verifyPostgresDdl = async (
       name: idx.objectName,
       table: idx.table,
       namespace: spec.namespace,
-      expectedSpecDigest: idx.specDigest,
+      item: idx,
+      heldBy,
       row,
       extraChecks: () => {
         if (row && !row.isValid) {
@@ -156,7 +165,7 @@ export const verifyPostgresDdl = async (
   }
 
   for (const excl of spec.exclusions) {
-    const row = indexed.constraints.entry(excl.table, excl.objectName);
+    const { row, heldBy } = lookup.constraint(excl);
     verifyOwnedPostgresObject({
       diagnostics,
       label: 'Exclusion constraint',
@@ -164,13 +173,14 @@ export const verifyPostgresDdl = async (
       name: excl.objectName,
       table: excl.table,
       namespace: spec.namespace,
-      expectedSpecDigest: excl.specDigest,
+      item: excl,
+      heldBy,
       row,
     });
   }
 
-  const undeclared = undeclaredPostgresObjects(catalog, spec);
-  for (const c of undeclared.constraints) {
+  const orphaned = orphanedPostgresObjects(catalog, spec);
+  for (const c of orphaned.constraints) {
     diagnostics.push({
       code: 'orphan',
       kind: c.constraintType,
@@ -179,7 +189,7 @@ export const verifyPostgresDdl = async (
       message: `Owned constraint '${c.name}' on '${c.tableName}' is no longer declared`,
     });
   }
-  for (const idx of undeclared.indexes) {
+  for (const idx of orphaned.indexes) {
     diagnostics.push({
       code: 'orphan',
       kind: 'expressionIndex',

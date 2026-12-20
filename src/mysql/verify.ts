@@ -2,23 +2,33 @@ import { parseOwnedMarker } from '../reconcile';
 import type { DdlDiagnostic, SqlConnection, VerifyResult } from '../types';
 import {
   fetchMysqlCatalog,
-  indexMysqlCatalog,
-  matchesMysqlIndexKeyParts,
-  undeclaredMysqlObjects,
+  makeMysqlLookup,
+  matchesMysqlCheck,
+  mysqlIndexDrift,
+  orphanedMysqlObjects,
 } from './inspect';
 import type { NormalizedMysqlSpec } from './normalize';
-import { normalizeMysqlClause } from './render';
 
 export const verifyMysqlDdl = async (
   connection: SqlConnection,
   spec: NormalizedMysqlSpec,
 ): Promise<VerifyResult> => {
   const catalog = await fetchMysqlCatalog(connection, spec);
-  const indexed = indexMysqlCatalog(catalog);
+  const lookup = makeMysqlLookup(catalog, spec);
   const diagnostics: DdlDiagnostic[] = [];
 
   for (const check of spec.checks) {
-    const row = indexed.checks.entry(check.table, check.objectName);
+    const { row, heldBy } = lookup.check(check);
+    if (heldBy === 'unowned') {
+      diagnostics.push({
+        code: 'unmanagedConflict',
+        kind: 'check',
+        name: check.objectName,
+        table: check.table,
+        message: `Check constraint '${check.objectName}': a check this namespace does not own has that name`,
+      });
+      continue;
+    }
     if (!row) {
       diagnostics.push({
         code: 'missing',
@@ -38,19 +48,19 @@ export const verifyMysqlDdl = async (
         message: `Check constraint '${check.objectName}' is NOT ENFORCED on '${check.table}'`,
       });
     }
-    if (normalizeMysqlClause(row.clause) !== normalizeMysqlClause(check.expression)) {
+    if (!matchesMysqlCheck(row, check)) {
       diagnostics.push({
         code: 'catalogDrift',
         kind: 'check',
         name: check.objectName,
         table: check.table,
-        message: `Check constraint '${check.objectName}' clause differs from declaration`,
+        message: `Check constraint '${check.objectName}' differs from declaration`,
       });
     }
   }
 
   for (const idx of spec.expressionIndexes) {
-    const row = indexed.indexes.entry(idx.table, idx.objectName);
+    const row = lookup.index(idx);
     if (!row) {
       diagnostics.push({
         code: 'missing',
@@ -82,27 +92,23 @@ export const verifyMysqlDdl = async (
       });
       continue;
     }
-    if (marker.specDigest !== idx.specDigest || row.isUnique !== idx.unique) {
+    const drift = mysqlIndexDrift(marker, row, idx);
+    if (drift) {
       diagnostics.push({
-        code: 'specDrift',
+        code: drift,
         kind: 'expressionIndex',
         name: idx.objectName,
         table: idx.table,
-        message: `Expression index '${idx.objectName}' spec differs from database`,
-      });
-    } else if (!matchesMysqlIndexKeyParts(row, idx)) {
-      diagnostics.push({
-        code: 'catalogDrift',
-        kind: 'expressionIndex',
-        name: idx.objectName,
-        table: idx.table,
-        message: `Expression index '${idx.objectName}' key parts were modified out of band`,
+        message:
+          drift === 'specDrift'
+            ? `Expression index '${idx.objectName}' spec differs from database`
+            : `Expression index '${idx.objectName}' was modified out of band`,
       });
     }
   }
 
-  const undeclared = undeclaredMysqlObjects(catalog, spec);
-  for (const c of undeclared.checks) {
+  const orphaned = orphanedMysqlObjects(catalog, spec);
+  for (const c of orphaned.checks) {
     diagnostics.push({
       code: 'orphan',
       kind: 'check',
@@ -111,7 +117,7 @@ export const verifyMysqlDdl = async (
       message: `Owned check constraint '${c.name}' on '${c.tableName}' is no longer declared`,
     });
   }
-  for (const idx of undeclared.indexes) {
+  for (const idx of orphaned.indexes) {
     diagnostics.push({
       code: 'orphan',
       kind: 'expressionIndex',

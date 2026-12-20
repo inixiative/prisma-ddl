@@ -1,10 +1,16 @@
 import { DdlError } from '../errors';
 import { assertNoUnknownKeys, managedPrefix } from '../naming';
-import { asciiLower, BASE_SYNC_OPTION_KEYS, POSTGRES_ONLY_SYNC_OPTION_KEYS } from '../reconcile';
+import {
+  asciiLower,
+  BASE_SYNC_OPTION_KEYS,
+  indexByTableAndName,
+  POSTGRES_ONLY_SYNC_OPTION_KEYS,
+} from '../reconcile';
 import { normalizeSqlOutsideQuotes } from '../sqlLex';
 import type {
   DdlDiagnostic,
   DdlDiagnosticCode,
+  NameHolder,
   SqlConnection,
   SyncOptions,
   SyncResult,
@@ -29,31 +35,48 @@ const installSqliteExpressionIndex = async (
   }
 };
 
-const matchesSqliteIndexSql = (
-  row: SqliteIndexRow,
-  idx: NormalizedSqliteExpressionIndex,
-): boolean =>
+const matchesSqliteIndex = (row: SqliteIndexRow, idx: NormalizedSqliteExpressionIndex): boolean =>
+  row.hasExpressions &&
   normalizeSqlOutsideQuotes(row.sql) ===
-  normalizeSqlOutsideQuotes(renderSqliteExpressionIndexCreateSql(idx));
+    normalizeSqlOutsideQuotes(renderSqliteExpressionIndexCreateSql(idx));
 
-/** What this namespace owns and `spec` does not declare. */
-const undeclaredSqliteIndexes = (
+/** What this namespace owns and `spec` does not declare on that table. */
+const orphanedSqliteIndexes = (
   indexes: readonly SqliteIndexRow[],
   spec: NormalizedSqliteSpec,
 ): SqliteIndexRow[] => {
   const prefix = managedPrefix(spec.namespace);
-  const declared = new Set(spec.expressionIndexes.map((idx) => asciiLower(idx.objectName)));
-  return indexes.filter((i) => i.name.startsWith(prefix) && !declared.has(asciiLower(i.name)));
+  const declared = indexByTableAndName(
+    spec.expressionIndexes,
+    (idx) => idx.table,
+    (idx) => idx.objectName,
+    { caseInsensitive: true },
+  );
+  return indexes.filter((i) => i.name.startsWith(prefix) && !declared.has(i.tableName, i.name));
 };
 
-const dropUndeclaredSqliteDdl = async (
+/** Finds a declared index by name, or says what has the name instead. */
+const makeSqliteLookup = (indexes: readonly SqliteIndexRow[], spec: NormalizedSqliteSpec) => {
+  const byName = new Map(indexes.map((i) => [asciiLower(i.name), i]));
+  const orphaned = orphanedSqliteIndexes(indexes, spec);
+  return (
+    idx: NormalizedSqliteExpressionIndex,
+  ): { readonly row?: SqliteIndexRow; readonly heldBy?: NameHolder } => {
+    const row = byName.get(asciiLower(idx.objectName));
+    if (!row) return {};
+    if (orphaned.includes(row)) return { heldBy: 'orphan' };
+    return row.name.startsWith(managedPrefix(spec.namespace)) ? { row } : { heldBy: 'unowned' };
+  };
+};
+
+const dropOrphanedSqliteDdl = async (
   connection: SqlConnection,
   spec: NormalizedSqliteSpec,
 ): Promise<readonly string[]> => {
   const { indexes } = await fetchSqliteCatalog(connection);
-  const undeclared = undeclaredSqliteIndexes(indexes, spec);
-  for (const { name } of undeclared) await connection.execute(renderSqliteIndexDropSql(name));
-  return undeclared.map((idx) => idx.name);
+  const orphaned = orphanedSqliteIndexes(indexes, spec);
+  for (const { name } of orphaned) await connection.execute(renderSqliteIndexDropSql(name));
+  return orphaned.map((idx) => idx.name);
 };
 
 export const syncSqliteDdl = async (
@@ -70,34 +93,34 @@ export const syncSqliteDdl = async (
   );
   const replaceChanged = options.replaceChanged ?? false;
 
-  const pruned = options.prune ? await dropUndeclaredSqliteDdl(connection, spec) : [];
+  const pruned = options.prune ? await dropOrphanedSqliteDdl(connection, spec) : [];
   const catalog = await fetchSqliteCatalog(connection);
-  const indexesByName = new Map(catalog.indexes.map((i) => [asciiLower(i.name), i]));
+  const lookup = makeSqliteLookup(catalog.indexes, spec);
   const created: string[] = [];
   const replaced: string[] = [];
   const unchanged: string[] = [];
 
   for (const idx of spec.expressionIndexes) {
     const name = idx.objectName;
-    const existing = indexesByName.get(asciiLower(name));
+    const { row: existing, heldBy } = lookup(idx);
+    if (heldBy === 'orphan') {
+      throw new DdlError(
+        'managedDrift',
+        `SQLite expression index '${name}': an index that is no longer declared still has that name (pass { prune: true } to drop it)`,
+      );
+    }
+    if (heldBy === 'unowned') {
+      throw new DdlError(
+        'unmanagedConflict',
+        `SQLite expression index '${name}': an index this namespace does not own has that name`,
+      );
+    }
     if (!existing) {
       await installSqliteExpressionIndex(connection, idx);
       created.push(name);
       continue;
     }
-    if (asciiLower(existing.tableName) !== asciiLower(idx.table)) {
-      throw new DdlError(
-        'unmanagedConflict',
-        `SQLite expression index '${name}' already exists on different table '${existing.tableName}'`,
-      );
-    }
-    if (!existing.hasExpressions) {
-      throw new DdlError(
-        'plainColumnIndex',
-        `Existing SQLite index '${name}' has no expression key columns`,
-      );
-    }
-    if (matchesSqliteIndexSql(existing, idx)) {
+    if (matchesSqliteIndex(existing, idx)) {
       unchanged.push(name);
       continue;
     }
@@ -121,33 +144,34 @@ export const verifySqliteDdl = async (
 ): Promise<VerifyResult> => {
   const catalog = await fetchSqliteCatalog(connection);
   const diagnostics: DdlDiagnostic[] = [];
-  const indexesByName = new Map(catalog.indexes.map((i) => [asciiLower(i.name), i]));
+  const lookup = makeSqliteLookup(catalog.indexes, spec);
 
   for (const idx of spec.expressionIndexes) {
     const name = idx.objectName;
     const report = (code: DdlDiagnosticCode, message: string) =>
       diagnostics.push({ code, kind: 'expressionIndex', name, table: idx.table, message });
-    const row = indexesByName.get(asciiLower(name));
+    const { row, heldBy } = lookup(idx);
+    if (heldBy === 'unowned') {
+      report(
+        'unmanagedConflict',
+        `SQLite expression index '${name}': an index this namespace does not own has that name`,
+      );
+      continue;
+    }
     if (!row) {
       report('missing', `SQLite expression index '${name}' is missing on '${idx.table}'`);
       continue;
     }
-    if (asciiLower(row.tableName) !== asciiLower(idx.table)) {
-      report(
-        'unmanagedConflict',
-        `SQLite expression index '${name}' exists on different table '${row.tableName}'`,
-      );
-      continue;
-    }
     if (!row.hasExpressions) {
       report('plainColumnIndex', `SQLite index '${name}' has no expression key columns`);
+      continue;
     }
-    if (!matchesSqliteIndexSql(row, idx)) {
+    if (!matchesSqliteIndex(row, idx)) {
       report('catalogDrift', `SQLite expression index '${name}' SQL differs from declaration`);
     }
   }
 
-  for (const idx of undeclaredSqliteIndexes(catalog.indexes, spec)) {
+  for (const idx of orphanedSqliteIndexes(catalog.indexes, spec)) {
     diagnostics.push({
       code: 'orphan',
       kind: 'expressionIndex',
@@ -163,4 +187,4 @@ export const dropManagedSqliteDdl = (
   connection: SqlConnection,
   spec: NormalizedSqliteSpec,
 ): Promise<readonly string[]> =>
-  dropUndeclaredSqliteDdl(connection, { ...spec, expressionIndexes: [] });
+  dropOrphanedSqliteDdl(connection, { ...spec, expressionIndexes: [] });

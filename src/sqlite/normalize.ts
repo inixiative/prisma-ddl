@@ -8,7 +8,7 @@ import {
   managedObjectName,
   specDigest,
 } from '../naming';
-import type { SqliteDdlInput } from './types';
+import type { SqliteDdlDefinition } from './types';
 
 export const SQLITE_MAX_IDENTIFIER_BYTES = 128;
 
@@ -35,7 +35,7 @@ const OTHER_DIALECT_TOP_KEYS = new Set(['schema', 'extensions']);
 const OTHER_DIALECT_TABLE_KEYS = new Set(['checkConstraints', 'exclusionConstraints']);
 const OTHER_DIALECT_INDEX_KEYS = new Set(['method', 'operatorClass']);
 
-export const normalizeSqliteInput = (input: SqliteDdlInput): NormalizedSqliteSpec => {
+export const normalizeSqliteInput = (input: SqliteDdlDefinition): NormalizedSqliteSpec => {
   assertNoUnknownKeys('defineDdl', input, SQLITE_TOP_KEYS, 'sqlite', OTHER_DIALECT_TOP_KEYS);
   const namespace = assertNamespace(input.namespace);
 

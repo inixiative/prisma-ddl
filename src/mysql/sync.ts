@@ -9,13 +9,13 @@ import type { SqlConnection, SyncOptions, SyncResult } from '../types';
 import {
   fetchMysqlCatalog,
   fetchMysqlIndexHasExpressions,
-  indexMysqlCatalog,
-  matchesMysqlIndexKeyParts,
-  undeclaredMysqlObjects,
+  makeMysqlLookup,
+  matchesMysqlCheck,
+  mysqlIndexDrift,
+  orphanedMysqlObjects,
 } from './inspect';
 import type { NormalizedMysqlExpressionIndex, NormalizedMysqlSpec } from './normalize';
 import {
-  normalizeMysqlClause,
   renderMysqlCheckAddSql,
   renderMysqlCheckDropSql,
   renderMysqlExpressionIndexCreateSql,
@@ -62,13 +62,12 @@ const installMysqlExpressionIndex = async (
   }
 };
 
-/** Drop what this namespace owns and `spec` does not declare. */
-const dropUndeclaredMysqlDdl = async (
+const dropOrphanedMysqlDdl = async (
   connection: SqlConnection,
   spec: NormalizedMysqlSpec,
 ): Promise<readonly string[]> => {
   const catalog = await fetchMysqlCatalog(connection, spec);
-  const { checks, indexes } = undeclaredMysqlObjects(catalog, spec);
+  const { checks, indexes } = orphanedMysqlObjects(catalog, spec);
   for (const i of indexes)
     await connection.execute(renderMysqlIndexDropSql(i.tableName, i.name, catalog.schema));
   for (const c of checks)
@@ -91,9 +90,9 @@ export const syncMysqlDdl = async (
   const replaceChanged = options.replaceChanged ?? false;
 
   // why: check names are unique per database, so a check that moved table needs the old one gone.
-  const pruned = options.prune ? await dropUndeclaredMysqlDdl(connection, spec) : [];
+  const pruned = options.prune ? await dropOrphanedMysqlDdl(connection, spec) : [];
   const catalog = await fetchMysqlCatalog(connection, spec);
-  const indexed = indexMysqlCatalog(catalog);
+  const lookup = makeMysqlLookup(catalog, spec);
   const schema = catalog.schema;
 
   const created: string[] = [];
@@ -102,22 +101,33 @@ export const syncMysqlDdl = async (
   const unchanged: string[] = [];
 
   for (const check of spec.checks) {
-    const existing = indexed.checks.entry(check.table, check.objectName);
+    const { row: existing, heldBy } = lookup.check(check);
+    if (heldBy === 'orphan') {
+      throw new DdlError(
+        'managedDrift',
+        `Check constraint '${check.objectName}' on '${check.table}': a check that is no longer declared still has that name (pass { prune: true } to drop it)`,
+      );
+    }
+    if (heldBy === 'unowned') {
+      throw new DdlError(
+        'unmanagedConflict',
+        `Check constraint '${check.objectName}' on '${check.table}': a check this namespace does not own has that name`,
+      );
+    }
     if (!existing) {
       await connection.execute(renderMysqlCheckAddSql(check, schema));
       created.push(check.objectName);
       continue;
     }
-    const clauseMatches =
-      normalizeMysqlClause(existing.clause) === normalizeMysqlClause(check.expression);
-    if (!existing.enforced && clauseMatches) {
+    const matches = matchesMysqlCheck(existing, check);
+    if (matches && existing.enforced) {
+      unchanged.push(check.objectName);
+      continue;
+    }
+    if (matches) {
       await connection.execute(renderMysqlCheckDropSql(check.table, check.objectName, schema));
       await connection.execute(renderMysqlCheckAddSql(check, schema));
       repaired.push(check.objectName);
-      continue;
-    }
-    if (clauseMatches) {
-      unchanged.push(check.objectName);
       continue;
     }
     if (!replaceChanged) {
@@ -132,7 +142,7 @@ export const syncMysqlDdl = async (
   }
 
   for (const idx of spec.expressionIndexes) {
-    const existing = indexed.indexes.entry(idx.table, idx.objectName);
+    const existing = lookup.index(idx);
     if (!existing) {
       await installMysqlExpressionIndex(connection, schema, idx);
       created.push(idx.objectName);
@@ -150,17 +160,7 @@ export const syncMysqlDdl = async (
         `Index '${idx.objectName}' on '${idx.table}' already exists without prisma-ddl ownership`,
       );
     }
-    if (!existing.hasExpressions) {
-      throw new DdlError(
-        'plainColumnIndex',
-        `Existing index '${idx.objectName}' has no functional expression in MySQL`,
-      );
-    }
-    if (
-      marker.specDigest === idx.specDigest &&
-      existing.isUnique === idx.unique &&
-      matchesMysqlIndexKeyParts(existing, idx)
-    ) {
+    if (!mysqlIndexDrift(marker, existing, idx)) {
       unchanged.push(idx.objectName);
       continue;
     }
@@ -182,4 +182,4 @@ export const dropManagedMysqlDdl = (
   connection: SqlConnection,
   spec: NormalizedMysqlSpec,
 ): Promise<readonly string[]> =>
-  dropUndeclaredMysqlDdl(connection, { ...spec, checks: [], expressionIndexes: [] });
+  dropOrphanedMysqlDdl(connection, { ...spec, checks: [], expressionIndexes: [] });

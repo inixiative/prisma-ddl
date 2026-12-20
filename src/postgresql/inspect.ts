@@ -1,7 +1,13 @@
+import type { ParsedMarker } from '../naming';
 import { quoteSqlLiteral } from '../naming';
-import { indexByTableAndName, parseOwnedMarker } from '../reconcile';
-import type { SqlConnection } from '../types';
-import type { NormalizedPostgresSpec } from './normalize';
+import { indexByTableAndName, type NormalizedCheck, parseOwnedMarker } from '../reconcile';
+import type { NameHolder, SqlConnection } from '../types';
+import type {
+  NormalizedPostgresExclusion,
+  NormalizedPostgresExpressionIndex,
+  NormalizedPostgresSpec,
+} from './normalize';
+import { postgresCatalogDigest } from './render';
 
 export type PostgresConstraintRow = {
   readonly tableName: string;
@@ -29,38 +35,81 @@ export type PostgresCatalogSnapshot = {
 
 const toBoolean = (value: unknown): boolean => value === true || value === 't' || value === 1;
 
-export const indexPostgresCatalog = (catalog: PostgresCatalogSnapshot) => ({
-  constraints: indexByTableAndName(
-    catalog.constraints,
-    (c) => c.tableName,
-    (c) => c.name,
-  ),
-  indexes: new Map(catalog.indexes.map((i) => [i.name, i])),
-});
-
-/** What this namespace owns and `spec` does not declare. */
-export const undeclaredPostgresObjects = (
+/** What this namespace owns and `spec` does not declare on that table. */
+export const orphanedPostgresObjects = (
   catalog: PostgresCatalogSnapshot,
   { namespace, checks, exclusions, expressionIndexes }: NormalizedPostgresSpec,
 ) => {
-  const constraints = indexByTableAndName(
-    [...checks, ...exclusions],
-    (c) => c.table,
-    (c) => c.objectName,
+  const declared = indexByTableAndName(
+    [...checks, ...exclusions, ...expressionIndexes],
+    (item) => item.table,
+    (item) => `${item.kind}:${item.objectName}`,
   );
-  const indexNames = new Set(expressionIndexes.map((i) => i.objectName));
   return {
     constraints: catalog.constraints.filter(
       (c) =>
         parseOwnedMarker(c.name, c.comment, namespace, c.constraintType) &&
-        constraints.entry(c.tableName, c.name)?.kind !== c.constraintType,
+        !declared.has(c.tableName, `${c.constraintType}:${c.name}`),
     ),
     indexes: catalog.indexes.filter(
       (i) =>
         parseOwnedMarker(i.name, i.comment, namespace, 'expressionIndex') &&
-        !indexNames.has(i.name),
+        !declared.has(i.tableName, `expressionIndex:${i.name}`),
     ),
   };
+};
+
+/** Finds declared objects by name, or says what has the name instead. */
+export const makePostgresLookup = (
+  catalog: PostgresCatalogSnapshot,
+  spec: NormalizedPostgresSpec,
+) => {
+  const constraints = indexByTableAndName(
+    catalog.constraints,
+    (c) => c.tableName,
+    (c) => c.name,
+  );
+  const indexes = new Map(catalog.indexes.map((i) => [i.name, i]));
+  const orphaned = orphanedPostgresObjects(catalog, spec);
+  // An exclusion constraint also takes its name as an index name.
+  const indexHolder = (row: PostgresIndexRow): NameHolder =>
+    orphaned.indexes.includes(row) ||
+    orphaned.constraints.some(
+      (c) =>
+        c.constraintType === 'exclusion' && c.tableName === row.tableName && c.name === row.name,
+    )
+      ? 'orphan'
+      : 'unowned';
+
+  return {
+    constraint: (
+      item: NormalizedCheck | NormalizedPostgresExclusion,
+    ): { readonly row?: PostgresConstraintRow; readonly heldBy?: NameHolder } => {
+      const row = constraints.entry(item.table, item.objectName);
+      if (row) return orphaned.constraints.includes(row) ? { heldBy: 'orphan' } : { row };
+      const holder = item.kind === 'exclusion' ? indexes.get(item.objectName) : undefined;
+      return holder ? { heldBy: indexHolder(holder) } : {};
+    },
+    index: (
+      item: NormalizedPostgresExpressionIndex,
+    ): { readonly row?: PostgresIndexRow; readonly heldBy?: NameHolder } => {
+      const row = indexes.get(item.objectName);
+      if (!row) return {};
+      if (row.tableName !== item.table || indexHolder(row) === 'orphan')
+        return { heldBy: indexHolder(row) };
+      return { row };
+    },
+  };
+};
+
+export const postgresDrift = (
+  marker: ParsedMarker,
+  row: { readonly definition: string },
+  item: { readonly specDigest: string },
+): 'specDrift' | 'catalogDrift' | undefined => {
+  if (marker.specDigest !== item.specDigest) return 'specDrift';
+  if (marker.catalogDigest !== postgresCatalogDigest(row.definition)) return 'catalogDrift';
+  return undefined;
 };
 
 /**

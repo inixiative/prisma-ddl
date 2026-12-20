@@ -4,7 +4,7 @@ import type { MigrationSqlParts } from '../types';
 import { type NormalizedSqliteSpec, normalizeSqliteInput } from './normalize';
 import { dropManagedSqliteDdl, syncSqliteDdl, verifySqliteDdl } from './reconcile';
 import { renderSqliteExpressionIndexCreateSql, renderSqliteIndexDropSql } from './render';
-import type { SqliteDdlHandle, SqliteDdlInput } from './types';
+import type { SqliteDdlDefinition, SqliteDdlHandle } from './types';
 
 export { DdlError, type DdlErrorCode } from '../errors';
 export type {
@@ -18,8 +18,8 @@ export type {
   VerifyResult,
 } from '../types';
 export type {
+  SqliteDdlDefinition,
   SqliteDdlHandle,
-  SqliteDdlInput,
   SqliteExpressionIndex,
   SqliteTableDdl,
 } from './types';
@@ -41,12 +41,12 @@ const renderSqliteDelta = (
 };
 
 /** Declare SQLite DDL objects managed alongside Prisma (`expressionIndexes`). */
-export const defineDdl = (input: SqliteDdlInput): SqliteDdlHandle => {
+export const defineDdl = (input: SqliteDdlDefinition): SqliteDdlHandle => {
   const spec = normalizeSqliteInput(input);
   const verify = (connection: Parameters<SqliteDdlHandle['verify']>[0]) =>
     verifySqliteDdl(connection, spec);
 
-  const migrationSqlParts = (previous: SqliteDdlInput | null): MigrationSqlParts => {
+  const migrationSqlParts = (previous: SqliteDdlDefinition | null): MigrationSqlParts => {
     const prevSpec = previousSpecOf(previous, spec, normalizeSqliteInput);
     const delta = renderSqliteDelta(spec, prevSpec);
     return {
@@ -56,7 +56,7 @@ export const defineDdl = (input: SqliteDdlInput): SqliteDdlHandle => {
   };
 
   const composeMigrationSql = (
-    previous: SqliteDdlInput | null,
+    previous: SqliteDdlDefinition | null,
     prismaMigrationSql = '',
   ): string => {
     const prevSpec = previousSpecOf(previous, spec, normalizeSqliteInput);

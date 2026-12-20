@@ -249,6 +249,7 @@ describe('MySQL 8.4 live integration (real mysqld)', () => {
     });
     await before.sync(conn);
     expect((await after.verify(conn)).diagnostics.map((d) => d.code).sort()).toEqual([
+      'catalogDrift',
       'missing',
       'orphan',
       'specDrift',
@@ -256,7 +257,20 @@ describe('MySQL 8.4 live integration (real mysqld)', () => {
     const synced = await after.sync(conn, { replaceChanged: true, prune: true });
     expect(synced.pruned).toEqual(['ixddl_moved_A_b_c']);
     expect(synced.created).toEqual(['ixddl_moved_A_b_c']);
-    expect(synced.replaced).toEqual(['ixddl_moved_A_codelower']);
+    expect(synced.replaced).toEqual(['ixddl_moved_A_positiveid', 'ixddl_moved_A_codelower']);
+    await after.verifyOrThrow(conn);
+
+    const otherCase = defineDdl({
+      namespace: 'Moved',
+      tables: { A: { checkConstraints: { positiveid: '`id` > 5' } } },
+    });
+    expect((await otherCase.verify(conn)).diagnostics.map((d) => d.code)).toEqual([
+      'unmanagedConflict',
+    ]);
+    await expect(otherCase.sync(conn, { replaceChanged: true, prune: true })).rejects.toMatchObject(
+      { code: 'unmanagedConflict' },
+    );
+    expect(await otherCase.dropManaged(conn)).toEqual([]);
     await after.verifyOrThrow(conn);
     await after.dropManaged(conn);
   });

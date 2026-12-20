@@ -9,7 +9,7 @@ import {
   renderMysqlIndexDropSql,
 } from './render';
 import { dropManagedMysqlDdl, syncMysqlDdl } from './sync';
-import type { MysqlDdlHandle, MysqlDdlInput } from './types';
+import type { MysqlDdlDefinition, MysqlDdlHandle } from './types';
 import { verifyMysqlDdl } from './verify';
 
 export { DdlError, type DdlErrorCode } from '../errors';
@@ -24,8 +24,8 @@ export type {
   VerifyResult,
 } from '../types';
 export type {
+  MysqlDdlDefinition,
   MysqlDdlHandle,
-  MysqlDdlInput,
   MysqlExpressionIndex,
   MysqlTableDdl,
 } from './types';
@@ -57,12 +57,12 @@ const renderMysqlDelta = (
 };
 
 /** Declare MySQL 8 DDL objects managed alongside Prisma (`checkConstraints`, `expressionIndexes`). */
-export const defineDdl = (input: MysqlDdlInput): MysqlDdlHandle => {
+export const defineDdl = (input: MysqlDdlDefinition): MysqlDdlHandle => {
   const spec = normalizeMysqlInput(input);
   const verify = (connection: Parameters<MysqlDdlHandle['verify']>[0]) =>
     verifyMysqlDdl(connection, spec);
 
-  const migrationSqlParts = (previous: MysqlDdlInput | null): MigrationSqlParts => {
+  const migrationSqlParts = (previous: MysqlDdlDefinition | null): MigrationSqlParts => {
     const prevSpec = previousSpecOf(previous, spec, normalizeMysqlInput);
     const delta = renderMysqlDelta(spec, prevSpec);
     return {
@@ -71,7 +71,10 @@ export const defineDdl = (input: MysqlDdlInput): MysqlDdlHandle => {
     };
   };
 
-  const composeMigrationSql = (previous: MysqlDdlInput | null, prismaMigrationSql = ''): string => {
+  const composeMigrationSql = (
+    previous: MysqlDdlDefinition | null,
+    prismaMigrationSql = '',
+  ): string => {
     const parts = migrationSqlParts(previous);
     return spliceDdlIntoSql(prismaMigrationSql, parts.before, parts.after);
   };

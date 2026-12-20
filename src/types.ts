@@ -17,6 +17,9 @@ export type DdlDiagnosticCode =
   | 'unmanagedConflict'
   | 'orphan';
 
+/** What has a declared object's name instead: an orphan that prune would drop, or something we do not own. */
+export type NameHolder = 'orphan' | 'unowned';
+
 export type DdlDiagnostic = {
   readonly code: DdlDiagnosticCode;
   readonly kind: DdlObjectKind;

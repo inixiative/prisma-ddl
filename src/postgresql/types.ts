@@ -36,7 +36,7 @@ export type PostgresTableDdl = {
   readonly exclusionConstraints?: Readonly<Record<string, PostgresExclusionConstraint>>;
 };
 
-export type PostgresDdlInput = {
+export type PostgresDdlDefinition = {
   /** Alphanumeric identifier namespace scoping managed object names & ownership markers (no `_`). */
   readonly namespace: string;
   /** Target PostgreSQL schema. Defaults to `'public'`. */
@@ -48,14 +48,14 @@ export type PostgresDdlInput = {
 };
 
 export type PostgresSyncOptions = SyncOptions & {
-  /** Override the engine global `prismaDdl.concurrentIndexes` for this `sync()` call. */
+  /** Override the engine setting `prismaDdl.concurrentIndexes` for this `sync()` call. */
   readonly concurrentIndexes?: boolean;
-  /** Override the engine global `prismaDdl.stagedCheckValidation` for this `sync()` call. */
+  /** Override the engine setting `prismaDdl.stagedCheckValidation` for this `sync()` call. */
   readonly stagedCheckValidation?: boolean;
 };
 
 export type PostgresComposeMigrationOptions = {
-  /** Override the engine global `prismaDdl.concurrentIndexes` when rewriting Prisma-native `CREATE INDEX`. */
+  /** Override the engine setting `prismaDdl.concurrentIndexes` when rewriting Prisma-native `CREATE INDEX`. */
   readonly concurrentIndexes?: boolean;
 };
 
@@ -71,7 +71,7 @@ export type PostgresDdlHandle = {
   readonly schema: string;
   readonly extensions: readonly string[];
   /** The definition as plain JSON. Save it beside each migration to pass as the next one's `previous`. */
-  readonly definition: PostgresDdlInput;
+  readonly definition: PostgresDdlDefinition;
   /** Ensure all declared PostgreSQL extensions exist (idempotent pre-step before Prisma). */
   ensureExtensions(connection: SqlConnection): Promise<void>;
   /** Reconcile managed objects against a live PostgreSQL database (for `db push` / dev / tests). */
@@ -91,13 +91,13 @@ export type PostgresDdlHandle = {
     pendingMigrationSqls: readonly string[],
   ): Promise<PrebuildConcurrentResult>;
   /** Render `{ before, after }` SQL delta from `previous` (`null` = full spec for baseline). */
-  migrationSqlParts(previous: PostgresDdlInput | null): MigrationSqlParts;
+  migrationSqlParts(previous: PostgresDdlDefinition | null): MigrationSqlParts;
   /**
    * Compose a self-contained migration or baseline (`previous = null`) SQL script combining
    * extensions, drops of removed/changed objects (`before`), Prisma SQL, and newly declared objects (`after`).
    */
   composeMigrationSql(
-    previous: PostgresDdlInput | null,
+    previous: PostgresDdlDefinition | null,
     prismaMigrationSql?: string,
     options?: PostgresComposeMigrationOptions,
   ): string;

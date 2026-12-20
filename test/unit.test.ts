@@ -367,15 +367,9 @@ describe('define-time validation & cross-dialect feature rejection', () => {
     expect(executed).toEqual([]);
   });
 
-  test('assertMysqlVersionSupports fails closed on unparseable versions and MariaDB < 10.2.1', () => {
+  test('assertMysqlVersionSupports refuses MariaDB, unparseable versions and old servers', () => {
     expect(() => assertMysqlVersionSupports('unknown', true, false)).toThrow(DdlError);
-    expect(() => assertMysqlVersionSupports('10.1.48-MariaDB', true, false)).toThrow(DdlError);
-    expect(() => assertMysqlVersionSupports('10.6.12-MariaDB', false, true)).toThrow(DdlError);
-    expect(assertMysqlVersionSupports('10.6.12-MariaDB', true, false)).toEqual({
-      isMariaDb: true,
-      supportsChecks: true,
-      supportsExpressionIndexes: false,
-    });
+    expect(() => assertMysqlVersionSupports('11.4.14-MariaDB', false, false)).toThrow(/MariaDB/);
     expect(() => assertMysqlVersionSupports('8.0.15', true, false)).toThrow(DdlError);
     expect(() => assertMysqlVersionSupports('8.0.12', false, true)).toThrow(DdlError);
   });

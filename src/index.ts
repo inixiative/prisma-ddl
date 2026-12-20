@@ -2,16 +2,16 @@ export type { PrismaDdlEngineGlobals } from './engineGlobals';
 export { DdlError, type DdlErrorCode } from './errors';
 export {
   defineDdl as defineMysqlDdl,
+  type MysqlDdlDefinition,
   type MysqlDdlHandle,
-  type MysqlDdlInput,
   type MysqlExpressionIndex,
   type MysqlTableDdl,
 } from './mysql';
 export {
   defineDdl as definePostgresDdl,
   type PostgresComposeMigrationOptions,
+  type PostgresDdlDefinition,
   type PostgresDdlHandle,
-  type PostgresDdlInput,
   type PostgresExclusionConstraint,
   type PostgresExpressionIndex,
   type PostgresIndexMethod,
@@ -22,8 +22,8 @@ export {
 export { prepareConcurrentMigrationSql } from './prismaMigrations';
 export {
   defineDdl as defineSqliteDdl,
+  type SqliteDdlDefinition,
   type SqliteDdlHandle,
-  type SqliteDdlInput,
   type SqliteExpressionIndex,
   type SqliteTableDdl,
 } from './sqlite';

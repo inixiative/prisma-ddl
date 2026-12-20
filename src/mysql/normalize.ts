@@ -11,7 +11,7 @@ import {
   specDigest,
 } from '../naming';
 import { type NormalizedCheck, normalizeCheckConstraints } from '../reconcile';
-import type { MysqlDdlInput } from './types';
+import type { MysqlDdlDefinition } from './types';
 
 export const MYSQL_MAX_IDENTIFIER_BYTES = 64;
 
@@ -40,7 +40,7 @@ const OTHER_DIALECT_TOP_KEYS = new Set(['extensions']);
 const OTHER_DIALECT_TABLE_KEYS = new Set(['exclusionConstraints']);
 const OTHER_DIALECT_INDEX_KEYS = new Set(['method', 'where', 'operatorClass']);
 const MYSQL_MAX_INDEX_COMMENT_BYTES = 1024;
-export const normalizeMysqlInput = (input: MysqlDdlInput): NormalizedMysqlSpec => {
+export const normalizeMysqlInput = (input: MysqlDdlDefinition): NormalizedMysqlSpec => {
   assertNoUnknownKeys('defineDdl', input, MYSQL_TOP_KEYS, 'mysql', OTHER_DIALECT_TOP_KEYS);
   const namespace = assertNamespace(input.namespace);
   const schema = input.schema !== undefined ? assertIdentifier('schema', input.schema) : undefined;

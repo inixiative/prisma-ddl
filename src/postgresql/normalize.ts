@@ -12,7 +12,7 @@ import {
 } from '../naming';
 import { type NormalizedCheck, normalizeCheckConstraints } from '../reconcile';
 import type {
-  PostgresDdlInput,
+  PostgresDdlDefinition,
   PostgresExclusionConstraint,
   PostgresExpressionIndex,
   PostgresIndexMethod,
@@ -184,7 +184,7 @@ const normalizePostgresExclusion = (
   };
 };
 
-export const normalizePostgresInput = (input: PostgresDdlInput): NormalizedPostgresSpec => {
+export const normalizePostgresInput = (input: PostgresDdlDefinition): NormalizedPostgresSpec => {
   assertNoUnknownKeys('defineDdl', input, POSTGRES_TOP_KEYS, 'postgresql');
   const namespace = assertNamespace(input.namespace);
   const schema = assertIdentifier('schema', input.schema ?? 'public');
