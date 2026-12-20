@@ -1,7 +1,7 @@
 import { DdlError } from './errors';
 import { quoteDouble } from './naming';
 import { asciiLower } from './reconcile';
-import { skipDelimited, splitSqlStatements, unquoteIdentifier } from './sqlLex';
+import { splitSqlStatements, unquoteIdentifier } from './sqlLex';
 
 export type ParsedPrismaIndex = {
   readonly unique: boolean;
@@ -211,319 +211,30 @@ export const prepareConcurrentMigrationSql = (
   return result + sql.slice(cursor);
 };
 
-export const toConcurrentIndexSql = (index: ParsedPrismaIndex, targetSchema: string): string => {
-  let statement = index.statement.replace(
-    /^CREATE\s+(UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?/i,
-    (_, uniquePart?: string) => `CREATE ${uniquePart ?? ''}INDEX CONCURRENTLY IF NOT EXISTS `,
+const CREATE_INDEX_HEAD_RE = new RegExp(
+  `^CREATE\\s+(?:UNIQUE\\s+)?INDEX\\s+(?:CONCURRENTLY\\s+)?(?:IF\\s+NOT\\s+EXISTS\\s+)?${IDENTIFIER_PATTERN}\\s+ON\\s+(?:ONLY\\s+)?${QUALIFIED_NAME}`,
+  'i',
+);
+
+const withIndexHead = (index: ParsedPrismaIndex, words: string, target: string): string =>
+  index.statement.replace(
+    CREATE_INDEX_HEAD_RE,
+    () => `CREATE ${index.unique ? 'UNIQUE ' : ''}INDEX ${words} ON ${target}`,
   );
-  // Qualify unqualified target table using a callback (never interpreting `$` in schema names).
-  if (!index.schema) {
-    const quotedSchema = quoteDouble(targetSchema);
-    const onRe = new RegExp(
-      `^(CREATE\\s+(?:UNIQUE\\s+)?INDEX\\s+CONCURRENTLY\\s+IF\\s+NOT\\s+EXISTS\\s+${IDENTIFIER_PATTERN}\\s+ON\\s+(?:ONLY\\s+)?)(${IDENTIFIER_PATTERN})`,
-      'i',
-    );
-    statement = statement.replace(
-      onRe,
-      (_match, prefixPart: string, tablePart: string) =>
-        `${prefixPart}${quotedSchema}.${tablePart}`,
-    );
-  }
-  return statement;
-};
 
-export type NormalizedIndexSignature = {
-  readonly unique: boolean;
-  readonly table: string;
-  readonly method: string;
-  readonly keyTokens: readonly string[];
-  readonly whereTokens: readonly string[];
-};
+export const toConcurrentIndexSql = (index: ParsedPrismaIndex, targetSchema: string): string =>
+  withIndexHead(
+    index,
+    `CONCURRENTLY IF NOT EXISTS ${quoteDouble(index.indexName)}`,
+    `${quoteDouble(index.schema ?? targetSchema)}.${quoteDouble(index.table)}`,
+  );
 
-const stripBalancedOuterParens = (sql: string): string => {
-  let s = sql.trim();
-  while (s.startsWith('(') && s.endsWith(')')) {
-    let depth = 0;
-    let i = 0;
-    let wrapsWhole = true;
-    while (i < s.length) {
-      const ch = s[i];
-      if (ch === "'" || ch === '"') {
-        i = skipDelimited(s, i, ch, false);
-        continue;
-      }
-      if (ch === '(') depth++;
-      else if (ch === ')') {
-        depth--;
-        if (depth === 0 && i < s.length - 1) {
-          wrapsWhole = false;
-          break;
-        }
-      }
-      i++;
-    }
-    if (!wrapsWhole) break;
-    s = s.slice(1, -1).trim();
-  }
-  return s;
-};
-
-// Strictly PostgreSQL-reserved keywords (Table C.1) that `pg_get_indexdef` always double-quotes
-// when used as column names; non-reserved words like `first`, `last`, `nulls` are intentionally excluded.
-const POSTGRES_RESERVED_KEYWORDS = new Set([
-  'all',
-  'and',
-  'any',
-  'as',
-  'asc',
-  'both',
-  'case',
-  'cast',
-  'check',
-  'collate',
-  'constraint',
-  'current_date',
-  'current_role',
-  'current_time',
-  'current_timestamp',
-  'current_user',
-  'default',
-  'desc',
-  'distinct',
-  'else',
-  'end',
-  'false',
-  'foreign',
-  'from',
-  'in',
-  'is',
-  'isnull',
-  'like',
-  'not',
-  'notnull',
-  'null',
-  'on',
-  'or',
-  'order',
-  'primary',
-  'references',
-  'select',
-  'similar',
-  'some',
-  'table',
-  'then',
-  'true',
-  'unique',
-  'user',
-  'using',
-  'when',
-  'where',
-]);
-
-const tokenizePostgresIndexFragment = (
-  fragment: string,
-  options: { readonly stripDefaultOrder?: boolean } = {},
-): string[] => {
-  const tokens: string[] = [];
-  let i = 0;
-  while (i < fragment.length) {
-    const ch = fragment[i];
-    if (!ch || /\s/.test(ch)) {
-      i++;
-      continue;
-    }
-    if ((ch === 'E' || ch === 'e') && fragment[i + 1] === "'") {
-      const end = skipDelimited(fragment, i + 1, "'", true);
-      tokens.push(`str:${fragment.slice(i, end)}`);
-      i = end;
-      continue;
-    }
-    if (ch === "'") {
-      const end = skipDelimited(fragment, i, "'", false);
-      tokens.push(`str:${fragment.slice(i, end)}`);
-      i = end;
-      continue;
-    }
-    if (ch === '"') {
-      const end = skipDelimited(fragment, i, '"', false);
-      const ident = unquotePostgresIdentifier(fragment.slice(i, end));
-      // Preserve quoted reserved keywords (`"true"`, `"null"`) distinctly from unquoted SQL keywords.
-      tokens.push(
-        POSTGRES_RESERVED_KEYWORDS.has(ident.toLowerCase()) ? `qid:${ident}` : `id:${ident}`,
-      );
-      i = end;
-      continue;
-    }
-    if (/[A-Za-z_]/.test(ch)) {
-      let j = i + 1;
-      while (j < fragment.length && /[A-Za-z0-9_$]/.test(fragment[j] ?? '')) j++;
-      const word = fragment.slice(i, j).toLowerCase();
-      // Drop explicit `pg_catalog.` prefix (built-in catalog is always equivalent).
-      if (word === 'pg_catalog' && fragment[j] === '.') {
-        i = j + 1;
-        continue;
-      }
-      tokens.push(`id:${word}`);
-      i = j;
-      continue;
-    }
-    if (/[0-9]/.test(ch)) {
-      let j = i + 1;
-      while (j < fragment.length && /[0-9.]/.test(fragment[j] ?? '')) j++;
-      tokens.push(`num:${fragment.slice(i, j)}`);
-      i = j;
-      continue;
-    }
-    const two = fragment.slice(i, i + 2);
-    if (two === '::' || two === '<=' || two === '>=' || two === '<>' || two === '!=') {
-      tokens.push(`op:${two === '!=' ? '<>' : two}`);
-      i += 2;
-      continue;
-    }
-    tokens.push(`op:${ch}`);
-    i++;
-  }
-
-  if (!options.stripDefaultOrder) return tokens;
-
-  // Match PostgreSQL `pg_get_indexdef` defaults: `ASC` is always omitted (even before `NULLS FIRST`),
-  // `NULLS LAST` is default for ascending, and `NULLS FIRST` is default for `DESC`.
-  const normalized: string[] = [];
-  for (let idx = 0; idx < tokens.length; idx++) {
-    const tok = tokens[idx];
-    if (tok === 'id:asc') {
-      if (tokens[idx + 1] === 'id:nulls' && tokens[idx + 2] === 'id:last') {
-        idx += 2;
-      }
-      continue;
-    }
-    if (
-      tok === 'id:nulls' &&
-      tokens[idx + 1] === 'id:last' &&
-      normalized[normalized.length - 1] !== 'id:desc'
-    ) {
-      idx += 1;
-      continue;
-    }
-    if (
-      tok === 'id:nulls' &&
-      tokens[idx + 1] === 'id:first' &&
-      normalized[normalized.length - 1] === 'id:desc'
-    ) {
-      idx += 1;
-      continue;
-    }
-    normalized.push(tok ?? '');
-  }
-  return normalized;
-};
-
-/**
- * Parse a PostgreSQL `CREATE [UNIQUE] INDEX` statement (from either Prisma migration SQL or
- * `pg_get_indexdef`) into a structured token signature preserving token boundaries and identifier
- * identity (preventing `"a , b"` vs `a, b` collisions).
- */
-export const parsePostgresIndexSignature = (statement: string): NormalizedIndexSignature | null => {
-  const clean = statement.trim().replace(/;\s*$/, '');
-  const headMatch = new RegExp(
-    `^CREATE\\s+(UNIQUE\\s+)?INDEX\\s+(?:CONCURRENTLY\\s+)?(?:IF\\s+NOT\\s+EXISTS\\s+)?${IDENTIFIER_PATTERN}\\s+ON\\s+(?:ONLY\\s+)?${QUALIFIED_NAME}\\s*(?:USING\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*)?\\(`,
-    'i',
-  ).exec(clean);
-  if (!headMatch?.[3]) return null;
-
-  const unique = Boolean(headMatch[1]);
-  const table = unquotePostgresIdentifier(headMatch[3]);
-  const method = (headMatch[4] ?? 'btree').toLowerCase();
-
-  const openIdx = headMatch[0].length - 1;
-  let depth = 0;
-  let i = openIdx;
-  let closeIdx = -1;
-  while (i < clean.length) {
-    const ch = clean[i];
-    if (ch === "'" || ch === '"') {
-      i = skipDelimited(clean, i, ch, false);
-      continue;
-    }
-    if (ch === '(') depth++;
-    else if (ch === ')') {
-      depth--;
-      if (depth === 0) {
-        closeIdx = i;
-        break;
-      }
-    }
-    i++;
-  }
-  if (closeIdx === -1) return null;
-
-  const keyRaw = clean.slice(openIdx + 1, closeIdx);
-  const rest = clean.slice(closeIdx + 1).trim();
-  const whereMatch = /\bWHERE\s+([\s\S]+)$/i.exec(rest);
-  const whereRaw = whereMatch?.[1] ? stripBalancedOuterParens(whereMatch[1]) : '';
-  const beforeWhere = whereMatch ? rest.slice(0, whereMatch.index).trim() : rest;
-  const fullKeyPart = beforeWhere ? `${keyRaw} ${beforeWhere}` : keyRaw;
-
-  return {
-    unique,
-    table,
-    method,
-    keyTokens: tokenizePostgresIndexFragment(fullKeyPart, {
-      stripDefaultOrder: method === 'btree',
-    }),
-    whereTokens: tokenizePostgresIndexFragment(whereRaw),
-  };
-};
-
-/**
- * Compare an existing `pg_get_indexdef` token stream (where `search_path = 'pg_catalog'` qualifies
- * non-catalog symbols with `<schema>.`) against a pending Prisma migration token stream:
- * - If the pending statement specifies an explicit schema qualifier (`tenant.f`), it MUST match
- *   the existing index's schema qualifier (`public.f` != `tenant.f`).
- * - If the pending statement uses an unqualified symbol (e.g. `gin_trgm_ops`), allow `pg_get_indexdef`'s
- *   `<targetSchema>.` or `public.` qualifier on that exact symbol.
- */
-const tokenStreamsCompatible = (
-  existing: readonly string[],
-  pending: readonly string[],
-  targetSchema: string,
-): boolean => {
-  const allowedImplicitSchemas = new Set([`id:${targetSchema}`, 'id:public']);
-  let e = 0;
-  let p = 0;
-  while (e < existing.length && p < pending.length) {
-    if (existing[e] === pending[p]) {
-      e++;
-      p++;
-      continue;
-    }
-    // Allow pg_get_indexdef's implicit `<targetSchema>.` or `public.` qualification when pending is bare.
-    const nextPendingIsQualified = pending[p + 1] === 'op:.';
-    if (
-      !nextPendingIsQualified &&
-      allowedImplicitSchemas.has(existing[e] ?? '') &&
-      existing[e + 1] === 'op:.' &&
-      existing[e + 2] === pending[p]
-    ) {
-      e += 3;
-      p += 1;
-      continue;
-    }
-    return false;
-  }
-  return e === existing.length && p === pending.length;
-};
-
-export const arePostgresIndexSignaturesCompatible = (
-  existing: NormalizedIndexSignature,
-  pending: NormalizedIndexSignature,
-  targetSchema: string,
-): boolean =>
-  existing.table === pending.table &&
-  existing.unique === pending.unique &&
-  existing.method === pending.method &&
-  tokenStreamsCompatible(existing.keyTokens, pending.keyTokens, targetSchema) &&
-  tokenStreamsCompatible(existing.whereTokens, pending.whereTokens, targetSchema);
+/** The same index under another name, on a stand-in for its table. */
+export const toProbeIndexSql = (
+  index: ParsedPrismaIndex,
+  probeIndex: string,
+  probeTable: string,
+): string => withIndexHead(index, quoteDouble(probeIndex), probeTable);
 
 const LEADING_CREATE_SCHEMA_RE = new RegExp(
   `^(?:--[^\\n]*\\n|\\s)*CREATE\\s+SCHEMA\\s+IF\\s+NOT\\s+EXISTS\\s+${IDENTIFIER_PATTERN};\\n?`,

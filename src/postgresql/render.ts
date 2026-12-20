@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { dollarQuoteTag, formatMarker, quoteDouble, quoteSqlLiteral } from '../naming';
+import { type ParsedPrismaIndex, toProbeIndexSql } from '../prismaMigrations';
 import type { NormalizedCheck } from '../reconcile';
 import type { NormalizedPostgresExclusion, NormalizedPostgresExpressionIndex } from './normalize';
 
@@ -112,6 +113,46 @@ export const renderPostgresIndexMarkerBlock = (
     `    RAISE EXCEPTION 'Expression index %.% folded to a plain-column index (pg_index.indexprs IS NULL)', ${quoteSqlLiteral(idx.table)}, ${quoteSqlLiteral(idx.key)};`,
     '  END IF;',
     `  EXECUTE pg_catalog.format('COMMENT ON INDEX %I.%I IS %L', ${quoteSqlLiteral(schema)}, ${quoteSqlLiteral(idx.objectName)}, ${quoteSqlLiteral(prefix)} || pg_catalog.md5(_def));`,
+    'END;',
+  ].join('\n');
+  return wrapDoBlock(body);
+};
+
+const PROBE_TABLE = 'pg_temp."ixddl_probe"';
+const PROBE_INDEX = 'ixddl_probe_index';
+
+/** The message `renderPostgresIndexMatchBlock` raises with when the two indexes differ. */
+export const INDEX_DIFFERS = 'prisma-ddl: existing index differs from the pending one';
+
+/**
+ * Let PostgreSQL decide whether the existing index is the one `index` would create: build that one
+ * on an empty temporary copy of the table, then compare the two catalog entries. Raises
+ * `INDEX_DIFFERS` when they are not the same, and leaves nothing behind either way.
+ */
+export const renderPostgresIndexMatchBlock = (schema: string, index: ParsedPrismaIndex): string => {
+  const existing = quoteSqlLiteral(`${quoteDouble(schema)}.${quoteDouble(index.indexName)}`);
+  const probe = quoteSqlLiteral(`pg_temp.${quoteDouble(PROBE_INDEX)}`);
+  const body = [
+    'DECLARE _same pg_catalog.bool := false;',
+    'BEGIN',
+    `  CREATE TEMPORARY TABLE "ixddl_probe" (LIKE ${qualifiedTable(schema, index.table)}) ON COMMIT DROP;`,
+    '  BEGIN',
+    `    EXECUTE ${quoteSqlLiteral(toProbeIndexSql(index, PROBE_INDEX, PROBE_TABLE))};`,
+    '    SELECT pg_catalog.count(DISTINCT pg_catalog.jsonb_build_array(',
+    '      i.relam::pg_catalog.text, i.reloptions, ix.indisunique, ix.indnkeyatts,',
+    '      ix.indclass::pg_catalog.text, ix.indcollation::pg_catalog.text, ix.indoption::pg_catalog.text,',
+    "      pg_catalog.to_jsonb(ix) -> 'indnullsnotdistinct',",
+    '      (SELECT pg_catalog.array_agg(pg_catalog.pg_get_indexdef(ix.indexrelid, k, false) ORDER BY k)',
+    '       FROM pg_catalog.generate_series(1, ix.indnatts::pg_catalog.int4) k),',
+    '      pg_catalog.pg_get_expr(ix.indpred, ix.indrelid)',
+    '    )) = 1 INTO _same',
+    '    FROM pg_catalog.pg_index ix JOIN pg_catalog.pg_class i ON i.oid = ix.indexrelid',
+    `    WHERE i.oid IN (${existing}::pg_catalog.regclass, ${probe}::pg_catalog.regclass);`,
+    '  EXCEPTION WHEN undefined_column OR undefined_function OR undefined_object THEN',
+    '    _same := false;',
+    '  END;',
+    `  DROP TABLE ${PROBE_TABLE};`,
+    `  IF NOT _same THEN RAISE EXCEPTION ${quoteSqlLiteral(INDEX_DIFFERS)}; END IF;`,
     'END;',
   ].join('\n');
   return wrapDoBlock(body);

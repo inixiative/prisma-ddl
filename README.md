@@ -479,7 +479,7 @@ Builds Prisma's own new indexes `CONCURRENTLY`, outside any transaction, before 
 
 1. Runs `ensureExtensions`.
 2. Statements without `IF NOT EXISTS` are skipped. For each `CREATE [UNIQUE] INDEX IF NOT EXISTS` statement: skips it if the index has the managed prefix, its table is created or structurally altered in this or an earlier pending migration, or the same SQL drops it; skips it if the table does not exist yet.
-3. Otherwise runs `CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS` with a schema-qualified table, then checks the result is valid and matches the pending statement (`created`). An existing valid, matching index is `skipped`; an existing invalid one is dropped concurrently and rebuilt (`repaired`).
+3. Otherwise runs `CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS` with a schema-qualified table, then checks the result is valid and is the pending index (`created`). PostgreSQL makes that comparison: the pending index is built on an empty temporary copy of the table, so the role needs the `TEMPORARY` privilege. An existing valid, matching index is `skipped`; an existing invalid one is dropped concurrently and rebuilt (`repaired`).
 4. Throws `unmanagedConflict` if an existing index or relation with that name does not match the pending statement (including primary-key indexes), or if an invalid index would be silently skipped by `IF NOT EXISTS` on a table the migration alters.
 
 ---
@@ -549,6 +549,8 @@ The dollar-quote tag changes (`$ixddl_1$`, …) if the body would contain the de
 | **Catalog drift** | The declaration matches but the object itself was changed outside the library (PostgreSQL: catalog digest differs; MySQL and SQLite: the stored definition no longer matches the expected one). |
 | **Unmanaged conflict** | An object with the generated name exists but the library does not own it (no marker, or another namespace's). The library never modifies or drops it. |
 | **Orphan** | An object this namespace owns that is no longer declared on that table. Reported by `verify()`, removed only by `sync({ prune: true })` or `dropManaged()`. |
+
+A Prisma migration can also disturb an object you did not change: changing a column's type gives `catalogDrift` on PostgreSQL, and dropping and re-adding a column drops the objects on it, which gives `missing`. `verifyOrThrow()` after the deploy catches both.
 
 Extensions are not owned objects: they have no marker, are never orphans, and are never dropped.
 

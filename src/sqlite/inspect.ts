@@ -8,10 +8,6 @@ export type SqliteIndexRow = {
   readonly hasExpressions: boolean;
 };
 
-export type SqliteCatalogSnapshot = {
-  readonly indexes: readonly SqliteIndexRow[];
-};
-
 export const fetchSqliteIndexHasExpressions = async (
   connection: SqlConnection,
   indexName: string,
@@ -23,9 +19,7 @@ export const fetchSqliteIndexHasExpressions = async (
   return rows.some((row) => Number(row.cid) === -2 && Number(row.key) === 1);
 };
 
-export const fetchSqliteCatalog = async (
-  connection: SqlConnection,
-): Promise<SqliteCatalogSnapshot> => {
+export const fetchSqliteIndexes = async (connection: SqlConnection): Promise<SqliteIndexRow[]> => {
   const indexMasterRows = await connection.query<{
     tbl_name: string;
     name: string;
@@ -46,7 +40,5 @@ export const fetchSqliteCatalog = async (
     });
   }
 
-  return {
-    indexes,
-  };
+  return indexes;
 };

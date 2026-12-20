@@ -52,8 +52,10 @@ export const skipDelimited = (
   return i;
 };
 
-export const skipDollarQuoted = (sql: string, start: number): number | null => {
-  const tagMatch = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(start));
+const skipDollarQuoted = (sql: string, start: number): number | null => {
+  const tagMatch = /^\$(?:[A-Za-z_\u0080-\uffff][A-Za-z0-9_\u0080-\uffff]*)?\$/.exec(
+    sql.slice(start),
+  );
   if (!tagMatch) return null;
   const tag = tagMatch[0];
   const closeIndex = sql.indexOf(tag, start + tag.length);

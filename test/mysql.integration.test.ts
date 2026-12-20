@@ -78,7 +78,7 @@ describe('MySQL 8.4 live integration (real mysqld)', () => {
     ]);
     await v1.verifyOrThrow(conn);
 
-    // Repeat sync with replaceChanged: true must NOT churn unchanged compound AND / != / escaped-quote checks or indexes/triggers!
+    // Repeat sync with replaceChanged: true must NOT churn unchanged compound AND / != / escaped-quote checks or indexes!
     const second = await v1.sync(conn, { replaceChanged: true });
     expect(second.created).toEqual([]);
     expect(second.replaced).toEqual([]);

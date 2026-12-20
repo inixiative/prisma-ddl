@@ -2,8 +2,7 @@ import { DdlError } from '../errors';
 import { managedPrefix } from '../naming';
 import {
   analyzePrismaMigrationSql,
-  arePostgresIndexSignaturesCompatible,
-  parsePostgresIndexSignature,
+  type ParsedPrismaIndex,
   toConcurrentIndexSql,
 } from '../prismaMigrations';
 import type { SqlConnection } from '../types';
@@ -13,20 +12,24 @@ import {
   type PostgresSchemaIndexEntry,
 } from './inspect';
 import type { NormalizedPostgresSpec } from './normalize';
-import { renderPostgresIndexDropSql } from './render';
+import { INDEX_DIFFERS, renderPostgresIndexDropSql, renderPostgresIndexMatchBlock } from './render';
 import { ensurePostgresExtensions } from './sync';
 import type { PrebuildConcurrentResult } from './types';
 
-const isCompatibleIndexDefinition = (
+const isPendingIndex = async (
+  connection: SqlConnection,
   existing: PostgresSchemaIndexEntry,
-  pendingStatement: string,
-  targetSchema: string,
-): boolean => {
-  if (existing.isPrimary) return false;
-  const existingSig = parsePostgresIndexSignature(existing.definition);
-  const pendingSig = parsePostgresIndexSignature(pendingStatement);
-  if (!existingSig || !pendingSig) return false;
-  return arePostgresIndexSignaturesCompatible(existingSig, pendingSig, targetSchema);
+  pending: ParsedPrismaIndex,
+  schema: string,
+): Promise<boolean> => {
+  if (existing.isPrimary || existing.tableName !== pending.table) return false;
+  try {
+    await connection.execute(renderPostgresIndexMatchBlock(schema, pending));
+    return true;
+  } catch (error) {
+    if (error instanceof Error && error.message.includes(INDEX_DIFFERS)) return false;
+    throw error;
+  }
 };
 
 export const prebuildPostgresConcurrentPrismaIndexes = async (
@@ -80,7 +83,7 @@ export const prebuildPostgresConcurrentPrismaIndexes = async (
         const state = await fetchSchemaState(targetSchema);
         const existingIndex = state.indexes.get(idx.indexName);
         if (existingIndex) {
-          if (!isCompatibleIndexDefinition(existingIndex, idx.statement, targetSchema)) {
+          if (!(await isPendingIndex(connection, existingIndex, idx, targetSchema))) {
             throw new DdlError(
               'unmanagedConflict',
               `Existing index '${idx.indexName}' on '${existingIndex.tableName}' (${existingIndex.definition}) conflicts with pending migration index '${idx.statement}'`,
@@ -123,41 +126,22 @@ export const prebuildPostgresConcurrentPrismaIndexes = async (
       }
 
       const existing = state.indexes.get(idx.indexName);
-      if (existing) {
-        if (existing.isValid) {
-          skipped.push(idx.indexName);
-          continue;
-        }
-        await connection.execute(renderPostgresIndexDropSql(targetSchema, idx.indexName, true));
-        await connection.execute(`${toConcurrentIndexSql(idx, targetSchema)};`);
-        const verified = await fetchPostgresSingleIndex(connection, targetSchema, idx.indexName);
-        if (
-          !verified?.isValid ||
-          !isCompatibleIndexDefinition(verified, idx.statement, targetSchema)
-        ) {
-          throw new DdlError(
-            'unmanagedConflict',
-            `Repaired index '${idx.indexName}' in schema '${targetSchema}' does not match pending migration index '${idx.statement}'`,
-          );
-        }
-        state.indexes.set(idx.indexName, verified);
-        repaired.push(idx.indexName);
+      if (existing?.isValid) {
+        skipped.push(idx.indexName);
         continue;
       }
-
+      if (existing)
+        await connection.execute(renderPostgresIndexDropSql(targetSchema, idx.indexName, true));
       await connection.execute(`${toConcurrentIndexSql(idx, targetSchema)};`);
-      const verified = await fetchPostgresSingleIndex(connection, targetSchema, idx.indexName);
-      if (
-        !verified?.isValid ||
-        !isCompatibleIndexDefinition(verified, idx.statement, targetSchema)
-      ) {
+      const built = await fetchPostgresSingleIndex(connection, targetSchema, idx.indexName);
+      if (!built?.isValid || !(await isPendingIndex(connection, built, idx, targetSchema))) {
         throw new DdlError(
           'unmanagedConflict',
-          `Index '${idx.indexName}' in schema '${targetSchema}' was not created with expected definition '${idx.statement}'`,
+          `Index '${idx.indexName}' in schema '${targetSchema}' was not built as the pending migration index '${idx.statement}'`,
         );
       }
-      state.indexes.set(idx.indexName, verified);
-      created.push(idx.indexName);
+      state.indexes.set(idx.indexName, built);
+      (existing ? repaired : created).push(idx.indexName);
     }
   }
 

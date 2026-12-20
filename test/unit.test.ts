@@ -20,9 +20,7 @@ import {
 import { postgresCatalogDigest } from '../src/postgresql/render';
 import {
   analyzePrismaMigrationSql,
-  arePostgresIndexSignaturesCompatible,
   extractRebuiltSqliteTables,
-  parsePostgresIndexSignature,
   spliceDdlIntoSql,
   toConcurrentIndexSql,
 } from '../src/prismaMigrations';
@@ -393,6 +391,7 @@ describe('SQL lexing, Prisma migration analysis, concurrent rewriting, and delta
     `;
     const spans = splitSqlStatements(mixedSql);
     expect(spans).toHaveLength(2);
+    expect(splitSqlStatements('SELECT $é$ a; b $é$; SELECT 2;')).toHaveLength(2);
   });
 
   test('normalizeSqlOutsideQuotes preserves interior whitespace even after standard backslash literals', () => {
@@ -448,58 +447,7 @@ describe('SQL lexing, Prisma migration analysis, concurrent rewriting, and delta
     expect(a2.indexes[3]?.unique).toBe(true);
   });
 
-  test('parsePostgresIndexSignature & arePostgresIndexSignaturesCompatible preserve token boundaries, schemas, WHERE parens, ASC, and $$ schema names', () => {
-    const existingQuoted = parsePostgresIndexSignature(
-      'CREATE UNIQUE INDEX pair ON public.t USING btree ("a , b")',
-    );
-    const pendingTwoCols = parsePostgresIndexSignature(
-      'CREATE UNIQUE INDEX IF NOT EXISTS pair ON t (a, b)',
-    );
-    expect(
-      existingQuoted &&
-        pendingTwoCols &&
-        arePostgresIndexSignaturesCompatible(existingQuoted, pendingTwoCols, 'public'),
-    ).toBe(false);
-
-    // Explicit schema qualifier public.f(a) must NOT match tenant.f(a)
-    const existingPubFn = parsePostgresIndexSignature(
-      'CREATE INDEX ix ON tenant.t USING btree (public.f(a))',
-    );
-    const pendingTenantFn = parsePostgresIndexSignature(
-      'CREATE INDEX IF NOT EXISTS ix ON tenant.t (tenant.f(a))',
-    );
-    expect(
-      existingPubFn &&
-        pendingTenantFn &&
-        arePostgresIndexSignaturesCompatible(existingPubFn, pendingTenantFn, 'tenant'),
-    ).toBe(false);
-
-    // Quoted reserved keyword column `"true"` must NOT match boolean literal `true`
-    const existingQuotedBool = parsePostgresIndexSignature(
-      'CREATE UNIQUE INDEX pair ON public.t USING btree (a) WHERE "true"',
-    );
-    const pendingLiteralBool = parsePostgresIndexSignature(
-      'CREATE UNIQUE INDEX IF NOT EXISTS pair ON t(a) WHERE true',
-    );
-    expect(
-      existingQuotedBool &&
-        pendingLiteralBool &&
-        arePostgresIndexSignaturesCompatible(existingQuotedBool, pendingLiteralBool, 'public'),
-    ).toBe(false);
-
-    // Explicit `ASC NULLS FIRST` matches PostgreSQL's canonical `NULLS FIRST`
-    const existingNullsFirst = parsePostgresIndexSignature(
-      'CREATE INDEX ix ON public.t USING btree (a NULLS FIRST)',
-    );
-    const pendingAscNullsFirst = parsePostgresIndexSignature(
-      'CREATE INDEX IF NOT EXISTS ix ON t(a ASC NULLS FIRST)',
-    );
-    expect(
-      existingNullsFirst &&
-        pendingAscNullsFirst &&
-        arePostgresIndexSignaturesCompatible(existingNullsFirst, pendingAscNullsFirst, 'public'),
-    ).toBe(true);
-
+  test('analyzePrismaMigrationSql and toConcurrentIndexSql keep schemas and dotted or $$ names apart', () => {
     // Cross-schema DROP INDEX tenant.wrong and dotted-name collision `"public.x".wrong` vs `public."x.wrong"`
     const crossDrop = analyzePrismaMigrationSql(
       'DROP INDEX tenant.wrong;\nDROP INDEX "public.x".wrong;\nCREATE INDEX IF NOT EXISTS wrong ON public.t(a);\nCREATE UNIQUE INDEX IF NOT EXISTS "x.wrong" ON public.t(a);',
@@ -515,48 +463,10 @@ describe('SQL lexing, Prisma migration analysis, concurrent rewriting, and delta
     );
     expect(crossCreate.indexes[0]?.tableCreatedInSameSql).toBe(false);
 
-    // Non-reserved PostgreSQL keywords (`first`, `last`, `nulls`) match whether quoted or unquoted
-    const existingFirstCol = parsePostgresIndexSignature(
-      'CREATE INDEX ix ON public.t USING btree (first)',
-    );
-    const pendingQuotedFirst = parsePostgresIndexSignature(
-      'CREATE INDEX IF NOT EXISTS ix ON t("first")',
-    );
-    expect(
-      existingFirstCol &&
-        pendingQuotedFirst &&
-        arePostgresIndexSignaturesCompatible(existingFirstCol, pendingQuotedFirst, 'public'),
-    ).toBe(true);
-
-    // Partial index WHERE parens, explicit ASC, and quoted mixed-case schema operator class match cleanly!
-    const existingPartial = parsePostgresIndexSignature(
-      'CREATE UNIQUE INDEX "User_email_idx" ON "MyApp"."User" USING btree (email) WHERE ("deletedAt" IS NULL)',
-    );
-    const pendingPartial = parsePostgresIndexSignature(
-      'CREATE UNIQUE INDEX IF NOT EXISTS "User_email_idx" ON "User"("email" ASC) WHERE "deletedAt" IS NULL',
-    );
-    expect(
-      existingPartial &&
-        pendingPartial &&
-        arePostgresIndexSignaturesCompatible(existingPartial, pendingPartial, 'MyApp'),
-    ).toBe(true);
-
-    const existingMixedOp = parsePostgresIndexSignature(
-      'CREATE INDEX "Contact_v_idx" ON "MyApp"."Contact" USING gin ("valueKey" "MyApp".gin_trgm_ops)',
-    );
-    const pendingMixedOp = parsePostgresIndexSignature(
-      'CREATE INDEX IF NOT EXISTS "Contact_v_idx" ON "Contact" USING GIN ("valueKey" gin_trgm_ops)',
-    );
-    expect(
-      existingMixedOp &&
-        pendingMixedOp &&
-        arePostgresIndexSignaturesCompatible(existingMixedOp, pendingMixedOp, 'MyApp'),
-    ).toBe(true);
-
     // Schema containing `$$` or `$1` is never corrupted by String.prototype.replace
     const [parsedIdx] = analyzePrismaMigrationSql('CREATE INDEX IF NOT EXISTS ix ON t(a);').indexes;
-    expect(parsedIdx && toConcurrentIndexSql(parsedIdx, 's$$')).toContain('"s$$".t');
-    expect(parsedIdx && toConcurrentIndexSql(parsedIdx, 's$1')).toContain('"s$1".t');
+    expect(parsedIdx && toConcurrentIndexSql(parsedIdx, 's$$')).toContain('"s$$"."t"');
+    expect(parsedIdx && toConcurrentIndexSql(parsedIdx, 's$1')).toContain('"s$1"."t"');
 
     // ALTER TABLE RENAME a TO c and unquoted uppercase PUBLIC.T are detected
     const renameMig = analyzePrismaMigrationSql(
@@ -661,7 +571,11 @@ describe('SQL lexing, Prisma migration analysis, concurrent rewriting, and delta
     });
     const composed = sq.composeMigrationSql(sq.definition, prismaRedefine);
     expect(composed).toContain('CREATE UNIQUE INDEX "ixddl_app_User_email_lower"');
-    expect(composed).not.toContain('DROP INDEX IF EXISTS');
+    // Dropped first, so the new index can be created even when the old table is kept under another name
+    expect(composed.indexOf('DROP INDEX IF EXISTS "ixddl_app_User_email_lower"')).toBeLessThan(
+      composed.indexOf('DROP TABLE "User"'),
+    );
+    expect(composed).toContain('DROP INDEX IF EXISTS "ixddl_app_User_email_lower"');
   });
 
   test('PostgreSQL DO blocks pick dynamic dollar-quote tag when table/schema contains $ixddl$', () => {

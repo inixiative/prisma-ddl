@@ -16,7 +16,7 @@ import type {
   SyncResult,
   VerifyResult,
 } from '../types';
-import { fetchSqliteCatalog, fetchSqliteIndexHasExpressions, type SqliteIndexRow } from './inspect';
+import { fetchSqliteIndexes, fetchSqliteIndexHasExpressions, type SqliteIndexRow } from './inspect';
 import type { NormalizedSqliteExpressionIndex, NormalizedSqliteSpec } from './normalize';
 import { renderSqliteExpressionIndexCreateSql, renderSqliteIndexDropSql } from './render';
 
@@ -73,7 +73,7 @@ const dropOrphanedSqliteDdl = async (
   connection: SqlConnection,
   spec: NormalizedSqliteSpec,
 ): Promise<readonly string[]> => {
-  const { indexes } = await fetchSqliteCatalog(connection);
+  const indexes = await fetchSqliteIndexes(connection);
   const orphaned = orphanedSqliteIndexes(indexes, spec);
   for (const { name } of orphaned) await connection.execute(renderSqliteIndexDropSql(name));
   return orphaned.map((idx) => idx.name);
@@ -94,8 +94,8 @@ export const syncSqliteDdl = async (
   const replaceChanged = options.replaceChanged ?? false;
 
   const pruned = options.prune ? await dropOrphanedSqliteDdl(connection, spec) : [];
-  const catalog = await fetchSqliteCatalog(connection);
-  const lookup = makeSqliteLookup(catalog.indexes, spec);
+  const indexes = await fetchSqliteIndexes(connection);
+  const lookup = makeSqliteLookup(indexes, spec);
   const created: string[] = [];
   const replaced: string[] = [];
   const unchanged: string[] = [];
@@ -142,9 +142,9 @@ export const verifySqliteDdl = async (
   connection: SqlConnection,
   spec: NormalizedSqliteSpec,
 ): Promise<VerifyResult> => {
-  const catalog = await fetchSqliteCatalog(connection);
+  const indexes = await fetchSqliteIndexes(connection);
   const diagnostics: DdlDiagnostic[] = [];
-  const lookup = makeSqliteLookup(catalog.indexes, spec);
+  const lookup = makeSqliteLookup(indexes, spec);
 
   for (const idx of spec.expressionIndexes) {
     const name = idx.objectName;
@@ -171,7 +171,7 @@ export const verifySqliteDdl = async (
     }
   }
 
-  for (const idx of orphanedSqliteIndexes(catalog.indexes, spec)) {
+  for (const idx of orphanedSqliteIndexes(indexes, spec)) {
     diagnostics.push({
       code: 'orphan',
       kind: 'expressionIndex',

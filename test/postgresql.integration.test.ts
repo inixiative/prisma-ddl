@@ -553,6 +553,39 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
       expect(p2.skipped).toEqual(['Contact_partial_idx']);
       await conn.execute(`DROP INDEX "public"."Contact_partial_idx"`);
 
+      // PostgreSQL rewrites what it stores, so it has to be the one to compare
+      const onContact = (rest: string) =>
+        `CREATE INDEX IF NOT EXISTS "Contact_probe_idx" ON "Contact" ${rest};`;
+      for (const rest of [
+        `("valueKey") WHERE ("valueKey" = 'active')`,
+        `("valueKey") WHERE ("valueKey" IN ('a', 'b'))`,
+        `("valueKey") WHERE ("valueKey" BETWEEN 'a' AND 'b' AND "id" <> 'x')`,
+        `(lower("valueKey"), "id" DESC NULLS LAST)`,
+        `("valueKey" ASC NULLS LAST) INCLUDE ("id") WITH (fillfactor = 70)`,
+        `USING gin ("valueKey" gin_trgm_ops)`,
+      ]) {
+        const first = await ddlV2.prebuildConcurrentPrismaIndexes(conn, [onContact(rest)]);
+        expect(first.created).toEqual(['Contact_probe_idx']);
+        const again = await ddlV2.prebuildConcurrentPrismaIndexes(conn, [onContact(rest)]);
+        expect(again.skipped).toEqual(['Contact_probe_idx']);
+        await conn.execute(`DROP INDEX "public"."Contact_probe_idx"`);
+      }
+      const built = `("valueKey", "id") WHERE ("valueKey" = 'active')`;
+      await ddlV2.prebuildConcurrentPrismaIndexes(conn, [onContact(built)]);
+      for (const different of [
+        `("valueKey", "id") WHERE ("valueKey" = 'other')`,
+        `("valueKey", "id")`,
+        `("id", "valueKey") WHERE ("valueKey" = 'active')`,
+        `("valueKey" DESC, "id") WHERE ("valueKey" = 'active')`,
+        `("valueKey" text_pattern_ops, "id") WHERE ("valueKey" = 'active')`,
+        `("valueKey" COLLATE "C", "id") WHERE ("valueKey" = 'active')`,
+        `("valueKey", "missing") WHERE ("valueKey" = 'active')`,
+      ])
+        await expect(
+          ddlV2.prebuildConcurrentPrismaIndexes(conn, [onContact(different)]),
+        ).rejects.toMatchObject({ code: 'unmanagedConflict' });
+      await conn.execute(`DROP INDEX "public"."Contact_probe_idx"`);
+
       // Multi-migration cumulative ALTER TABLE in migA skips prebuild for migB index on Contact
       const alterMig = `ALTER TABLE "Contact" ADD COLUMN "extra" TEXT;`;
       const extraIdxMig = `CREATE INDEX IF NOT EXISTS "Contact_extra_idx" ON "Contact"("extra");`;

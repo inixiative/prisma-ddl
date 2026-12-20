@@ -186,7 +186,7 @@ export const renderSpecDelta = <Item extends { readonly table: string }>(params:
     if (prevItem && digestOf(prevItem) === digestOf(item) && !tableRebuilt) {
       continue;
     }
-    if (prevItem && !tableRebuilt) drops.push(renderDrop(prevItem));
+    if (prevItem) drops.push(renderDrop(prevItem));
     creates.push(...renderCreate(item));
   }
 
