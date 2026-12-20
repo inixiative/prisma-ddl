@@ -34,7 +34,7 @@ Subpath entry points:
 | drop managed DDL | `dropManaged` | All | Drops all database objects owned by this namespace (never drops PostgreSQL extensions). |
 | pre-build concurrent Prisma indexes | `prebuildConcurrentPrismaIndexes` | PostgreSQL | Builds `IF NOT EXISTS` Prisma-native indexes on pre-existing tables `CONCURRENTLY` outside transactions before `prisma migrate deploy`. |
 | render migration parts | `migrationSqlParts` | All | Renders `before` (extensions + drops) / `after` (creates) SQL delta from `previous` (or full baseline when `previous` is `null`). |
-| compose migration SQL | `composeMigrationSql` | All | Splices `before` / `after` delta into a Prisma `migrate diff` or `migration.sql` script (rewriting concurrent indexes on PostgreSQL when configured, and re-emitting rebuilt-table objects on SQLite). |
+| compose migration SQL | `composeMigrationSql` | All | Splices `before` / `after` delta into a Prisma `migrate diff` or `migration.sql` script (on PostgreSQL with `concurrentIndexes`, rewriting Prisma-native `CREATE [UNIQUE] INDEX` on tables the migration does not create or alter to `IF NOT EXISTS` for `prebuildConcurrentPrismaIndexes()`; on SQLite, re-emitting managed objects on tables rebuilt by `RedefineTables`). |
 
 Values / classes: `DdlError`.
 
