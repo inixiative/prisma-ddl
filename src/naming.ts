@@ -1,12 +1,11 @@
 import { createHash } from 'node:crypto';
 import { DdlError } from './errors';
-import { DDL_OBJECT_KIND_SET, type DdlObjectKind } from './types';
+import { DDL_OBJECT_KIND_SET, type DdlDialect, type DdlObjectKind } from './types';
 
 // Disallow '_' in namespaces so `ixddl_<ns>_` is prefix-free across distinct namespaces.
 const SAFE_NAMESPACE = /^[A-Za-z][A-Za-z0-9]*$/;
 const SAFE_SQL_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_$]*$/;
 const SAFE_OPERATOR_CLASS = /^[A-Za-z_][A-Za-z0-9_$]*(?:\.[A-Za-z_][A-Za-z0-9_$]*)?$/;
-const SAFE_SETTING_NAME = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
 
 export const assertNamespace = (value: string): string => {
   if (typeof value !== 'string' || !SAFE_NAMESPACE.test(value)) {
@@ -45,16 +44,6 @@ export const assertOperatorClass = (label: string, value: string): string => {
   return value;
 };
 
-export const assertSettingName = (value: string): string => {
-  if (typeof value !== 'string' || !SAFE_SETTING_NAME.test(value)) {
-    throw new DdlError(
-      'invalidDefinition',
-      `Invalid session setting name '${String(value)}': must match ${SAFE_SETTING_NAME.source}`,
-    );
-  }
-  return value;
-};
-
 export const assertSqlExpression = (label: string, value: string): string => {
   if (typeof value !== 'string' || !value.trim()) {
     throw new DdlError('invalidDefinition', `Invalid ${label}: SQL expression must be non-empty`);
@@ -65,19 +54,26 @@ export const assertSqlExpression = (label: string, value: string): string => {
   return value.trim();
 };
 
+/** Reject any key outside `allowed`, telling a typo from an option only another dialect has. */
 export const assertNoUnknownKeys = (
   label: string,
-  record: Record<string, unknown>,
+  record: object,
   allowed: ReadonlySet<string>,
-  dialect: string,
+  dialect: DdlDialect,
+  otherDialectKeys: ReadonlySet<string> = new Set(),
 ): void => {
   for (const key of Object.keys(record)) {
-    if (!allowed.has(key)) {
+    if (allowed.has(key)) continue;
+    if (otherDialectKeys.has(key)) {
       throw new DdlError(
         'unsupportedDialectFeature',
         `${label}: option '${key}' is not supported by the '${dialect}' dialect`,
       );
     }
+    throw new DdlError(
+      'invalidDefinition',
+      `${label}: unknown option '${key}' (expected one of: ${[...allowed].join(', ')})`,
+    );
   }
 };
 
@@ -117,23 +113,21 @@ export const managedObjectName = (
   table: string,
   key: string,
   maxBytes: number,
-  suffix = '',
 ): string => {
   const sanitizedTable = table.replace(/[^A-Za-z0-9_]/g, '_');
   const sanitizedKey = key.replace(/[^A-Za-z0-9_]/g, '_');
   const sanitizedChanged = sanitizedTable !== table || sanitizedKey !== key;
   const base = `${managedPrefix(namespace)}${sanitizedTable}_${sanitizedKey}`;
-  const raw = `${base}${suffix}`;
 
-  if (!sanitizedChanged && Buffer.byteLength(raw, 'utf8') <= maxBytes) {
-    return raw;
+  if (!sanitizedChanged && Buffer.byteLength(base, 'utf8') <= maxBytes) {
+    return base;
   }
 
   const hash = createHash('sha256')
-    .update(JSON.stringify([namespace, table, key, suffix]))
+    .update(JSON.stringify([namespace, table, key]))
     .digest('hex')
     .slice(0, 8);
-  const tail = `_${hash}${suffix}`;
+  const tail = `_${hash}`;
   const budget = maxBytes - Buffer.byteLength(tail, 'utf8');
   if (budget <= managedPrefix(namespace).length) {
     throw new DdlError(
@@ -228,17 +222,4 @@ export const parseMarker = (comment: string | null | undefined): ParsedMarker | 
     specDigest: parsedSpecDigest,
     ...(parsedCatalogDigest !== undefined ? { catalogDigest: parsedCatalogDigest } : {}),
   };
-};
-
-export const globalWeakMap = <Key extends object, Value>(
-  symbolKey: string,
-): WeakMap<Key, Value> => {
-  const sym = Symbol.for(symbolKey);
-  const g = globalThis as Record<symbol, WeakMap<Key, Value> | undefined>;
-  let map = g[sym];
-  if (!map) {
-    map = new WeakMap<Key, Value>();
-    g[sym] = map;
-  }
-  return map;
 };

@@ -1,14 +1,9 @@
 import { extractRebuiltSqliteTables, spliceDdlIntoSql } from '../prismaMigrations';
-import { makeSpecRegistry, makeVerifyOrThrow, renderSpecDelta } from '../reconcile';
+import { makeVerifyOrThrow, previousSpecOf, renderSpecDelta } from '../reconcile';
 import type { MigrationSqlParts } from '../types';
 import { type NormalizedSqliteSpec, normalizeSqliteInput } from './normalize';
 import { dropManagedSqliteDdl, syncSqliteDdl, verifySqliteDdl } from './reconcile';
-import {
-  renderSqliteExpressionIndexCreateSql,
-  renderSqliteImmutableTriggerSql,
-  renderSqliteIndexDropSql,
-  renderSqliteTriggerDropSql,
-} from './render';
+import { renderSqliteExpressionIndexCreateSql, renderSqliteIndexDropSql } from './render';
 import type { SqliteDdlHandle, SqliteDdlInput } from './types';
 
 export { DdlError, type DdlErrorCode } from '../errors';
@@ -29,14 +24,12 @@ export type {
   SqliteTableDdl,
 } from './types';
 
-const SQLITE_SPECS = makeSpecRegistry<SqliteDdlHandle, NormalizedSqliteSpec>('sqlite');
-
 const renderSqliteDelta = (
   spec: NormalizedSqliteSpec,
   previous: NormalizedSqliteSpec | null,
   rebuiltTables?: ReadonlySet<string>,
 ): { readonly drops: readonly string[]; readonly creates: readonly string[] } => {
-  const indexes = renderSpecDelta({
+  return renderSpecDelta({
     current: spec.expressionIndexes,
     previous: previous?.expressionIndexes ?? null,
     keyOf: (i) => i.objectName,
@@ -46,36 +39,16 @@ const renderSqliteDelta = (
     rebuiltTables,
     asciiCaseInsensitiveRebuiltTables: true,
   });
-  const immutables = renderSpecDelta({
-    current: spec.immutables,
-    previous: previous?.immutables ?? null,
-    keyOf: (im) => im.table,
-    digestOf: (im) => im.table,
-    renderDrop: (im) => [
-      renderSqliteTriggerDropSql(im.updateTriggerName),
-      renderSqliteTriggerDropSql(im.deleteTriggerName),
-    ],
-    renderCreate: (im) => [
-      renderSqliteImmutableTriggerSql(im, 'update'),
-      renderSqliteImmutableTriggerSql(im, 'delete'),
-    ],
-    rebuiltTables,
-    asciiCaseInsensitiveRebuiltTables: true,
-  });
-  return {
-    drops: [...immutables.drops, ...indexes.drops],
-    creates: [...indexes.creates, ...immutables.creates],
-  };
 };
 
-/** Declare SQLite DDL objects managed alongside Prisma (`expressionIndexes`, `immutable`). */
+/** Declare SQLite DDL objects managed alongside Prisma (`expressionIndexes`). */
 export const defineDdl = (input: SqliteDdlInput): SqliteDdlHandle => {
   const spec = normalizeSqliteInput(input);
   const verify = (connection: Parameters<SqliteDdlHandle['verify']>[0]) =>
     verifySqliteDdl(connection, spec);
 
-  const migrationSqlParts = (previous: SqliteDdlHandle | null): MigrationSqlParts => {
-    const prevSpec = SQLITE_SPECS.resolvePrevious(previous, spec);
+  const migrationSqlParts = (previous: SqliteDdlInput | null): MigrationSqlParts => {
+    const prevSpec = previousSpecOf(previous, spec, normalizeSqliteInput);
     const delta = renderSqliteDelta(spec, prevSpec);
     return {
       before: delta.drops.join('\n\n'),
@@ -84,10 +57,10 @@ export const defineDdl = (input: SqliteDdlInput): SqliteDdlHandle => {
   };
 
   const composeMigrationSql = (
-    previous: SqliteDdlHandle | null,
+    previous: SqliteDdlInput | null,
     prismaMigrationSql = '',
   ): string => {
-    const prevSpec = SQLITE_SPECS.resolvePrevious(previous, spec);
+    const prevSpec = previousSpecOf(previous, spec, normalizeSqliteInput);
     const rebuiltTables = extractRebuiltSqliteTables(prismaMigrationSql);
     const delta = renderSqliteDelta(spec, prevSpec, rebuiltTables);
     return spliceDdlIntoSql(
@@ -97,9 +70,10 @@ export const defineDdl = (input: SqliteDdlInput): SqliteDdlHandle => {
     );
   };
 
-  const handle: SqliteDdlHandle = Object.freeze({
+  return Object.freeze({
     dialect: 'sqlite',
     namespace: spec.namespace,
+    definition: structuredClone(input),
     sync: (connection, options) => syncSqliteDdl(connection, spec, options),
     verify,
     verifyOrThrow: makeVerifyOrThrow(verify),
@@ -107,7 +81,4 @@ export const defineDdl = (input: SqliteDdlInput): SqliteDdlHandle => {
     migrationSqlParts,
     composeMigrationSql,
   });
-
-  SQLITE_SPECS.register(handle, spec);
-  return handle;
 };

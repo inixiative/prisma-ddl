@@ -1,4 +1,3 @@
-import { DdlError } from '../errors';
 import {
   assertIdentifier,
   assertNamespace,
@@ -24,47 +23,42 @@ export type NormalizedSqliteExpressionIndex = {
   readonly specDigest: string;
 };
 
-export type NormalizedSqliteImmutable = {
-  readonly kind: 'immutable';
-  readonly table: string;
-  readonly key: 'immutable';
-  readonly updateTriggerName: string;
-  readonly deleteTriggerName: string;
-};
-
 export type NormalizedSqliteSpec = {
   readonly namespace: string;
   readonly expressionIndexes: readonly NormalizedSqliteExpressionIndex[];
-  readonly immutables: readonly NormalizedSqliteImmutable[];
 };
 
 const SQLITE_TOP_KEYS = new Set(['namespace', 'tables']);
-const SQLITE_TABLE_KEYS = new Set(['expressionIndexes', 'immutable']);
+const SQLITE_TABLE_KEYS = new Set(['expressionIndexes']);
 const SQLITE_INDEX_KEYS = new Set(['expression', 'unique', 'where']);
+const OTHER_DIALECT_TOP_KEYS = new Set(['schema', 'extensions']);
+const OTHER_DIALECT_TABLE_KEYS = new Set(['checkConstraints', 'exclusionConstraints']);
+const OTHER_DIALECT_INDEX_KEYS = new Set(['method', 'operatorClass']);
 
 export const normalizeSqliteInput = (input: SqliteDdlInput): NormalizedSqliteSpec => {
-  assertNoUnknownKeys('defineDdl', input as Record<string, unknown>, SQLITE_TOP_KEYS, 'sqlite');
+  assertNoUnknownKeys('defineDdl', input, SQLITE_TOP_KEYS, 'sqlite', OTHER_DIALECT_TOP_KEYS);
   const namespace = assertNamespace(input.namespace);
 
   const expressionIndexes: NormalizedSqliteExpressionIndex[] = [];
-  const immutables: NormalizedSqliteImmutable[] = [];
 
   for (const [tableName, tableDef] of Object.entries(input.tables ?? {})) {
     const table = assertIdentifier('table name', tableName);
     assertNoUnknownKeys(
       `tables.${table}`,
-      tableDef as Record<string, unknown>,
+      tableDef,
       SQLITE_TABLE_KEYS,
       'sqlite',
+      OTHER_DIALECT_TABLE_KEYS,
     );
 
     for (const [key, idx] of Object.entries(tableDef.expressionIndexes ?? {})) {
       assertSimpleSqlName(`tables.${table}.expressionIndexes key`, key);
       assertNoUnknownKeys(
         `tables.${table}.expressionIndexes.${key}`,
-        idx as Record<string, unknown>,
+        idx,
         SQLITE_INDEX_KEYS,
         'sqlite',
+        OTHER_DIALECT_INDEX_KEYS,
       );
       const expression = assertSqlExpression(
         `tables.${table}.expressionIndexes.${key}.expression`,
@@ -94,34 +88,6 @@ export const normalizeSqliteInput = (input: SqliteDdlInput): NormalizedSqliteSpe
         ]),
       });
     }
-
-    if (tableDef.immutable !== undefined) {
-      if (tableDef.immutable !== true) {
-        throw new DdlError(
-          'unsupportedDialectFeature',
-          `tables.${table}.immutable: SQLite only supports immutable: true (SQLite has no session variables or TRUNCATE statement)`,
-        );
-      }
-      immutables.push({
-        kind: 'immutable',
-        table,
-        key: 'immutable',
-        updateTriggerName: managedObjectName(
-          namespace,
-          table,
-          'immutable',
-          SQLITE_MAX_IDENTIFIER_BYTES,
-          '_u',
-        ),
-        deleteTriggerName: managedObjectName(
-          namespace,
-          table,
-          'immutable',
-          SQLITE_MAX_IDENTIFIER_BYTES,
-          '_d',
-        ),
-      });
-    }
   }
 
   assertUniqueObjectNames([
@@ -130,19 +96,7 @@ export const normalizeSqliteInput = (input: SqliteDdlInput): NormalizedSqliteSpe
       name: idx.objectName.toLowerCase(),
       label: `expressionIndex '${idx.table}.${idx.key}'`,
     })),
-    ...immutables.flatMap((im) => [
-      {
-        scope: 'trigger',
-        name: im.updateTriggerName.toLowerCase(),
-        label: `immutable update trigger '${im.table}'`,
-      },
-      {
-        scope: 'trigger',
-        name: im.deleteTriggerName.toLowerCase(),
-        label: `immutable delete trigger '${im.table}'`,
-      },
-    ]),
   ]);
 
-  return Object.freeze({ namespace, expressionIndexes, immutables });
+  return Object.freeze({ namespace, expressionIndexes });
 };

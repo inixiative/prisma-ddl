@@ -1,19 +1,10 @@
-export {
-  configureDdl,
-  ddlConfig,
-  type PostgresExecutionConfig,
-  resetDdlConfig,
-  withDdlConfig,
-} from './config';
+export type { PrismaDdlEngineGlobals } from './engineGlobals';
 export { DdlError, type DdlErrorCode } from './errors';
 export {
   defineDdl as defineMysqlDdl,
   type MysqlDdlHandle,
   type MysqlDdlInput,
   type MysqlExpressionIndex,
-  type MysqlImmutableException,
-  type MysqlImmutableOperation,
-  type MysqlImmutablePolicy,
   type MysqlTableDdl,
 } from './mysql';
 export {
@@ -23,9 +14,6 @@ export {
   type PostgresDdlInput,
   type PostgresExclusionConstraint,
   type PostgresExpressionIndex,
-  type PostgresImmutableException,
-  type PostgresImmutableOperation,
-  type PostgresImmutablePolicy,
   type PostgresIndexMethod,
   type PostgresSyncOptions,
   type PostgresTableDdl,

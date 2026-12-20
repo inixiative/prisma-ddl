@@ -30,36 +30,10 @@ export type PostgresExclusionConstraint = {
   readonly where?: string;
 };
 
-export type PostgresImmutableOperation = 'update' | 'delete' | 'truncate';
-
-export type PostgresImmutableException = {
-  /**
-   * PostgreSQL configuration parameter (`current_setting('<setting>', true) = 'on'`).
-   * Prefer `SET LOCAL <setting> = 'on'` inside a transaction on pooled connections so the setting
-   * cannot leak across requests. Guarded immutability (not a DB privilege boundary).
-   */
-  readonly setting: string;
-  /** Explicit subset of operations permitted when `<setting>` is `'on'`. */
-  readonly operations: readonly PostgresImmutableOperation[];
-};
-
-export type PostgresImmutablePolicy =
-  | true
-  | {
-      /**
-       * Permit `TRUNCATE` (e.g., for test database resets) while still blocking `UPDATE` and `DELETE`.
-       * Defaults to `false` (blocks `TRUNCATE` too).
-       */
-      readonly allowTruncate?: boolean;
-      /** Explicit setting-based exception (`current_setting('<setting>', true) = 'on'`) for retention/maintenance. */
-      readonly allowWhenSetting?: PostgresImmutableException;
-    };
-
 export type PostgresTableDdl = {
   readonly checkConstraints?: Readonly<Record<string, string>>;
   readonly expressionIndexes?: Readonly<Record<string, PostgresExpressionIndex>>;
   readonly exclusionConstraints?: Readonly<Record<string, PostgresExclusionConstraint>>;
-  readonly immutable?: PostgresImmutablePolicy;
 };
 
 export type PostgresDdlInput = {
@@ -74,14 +48,14 @@ export type PostgresDdlInput = {
 };
 
 export type PostgresSyncOptions = SyncOptions & {
-  /** Override global `ddlConfig().concurrentIndexes` for this `sync()` call. */
+  /** Override the engine global `prismaDdl.concurrentIndexes` for this `sync()` call. */
   readonly concurrentIndexes?: boolean;
-  /** Override global `ddlConfig().stagedCheckValidation` for this `sync()` call. */
+  /** Override the engine global `prismaDdl.stagedCheckValidation` for this `sync()` call. */
   readonly stagedCheckValidation?: boolean;
 };
 
 export type PostgresComposeMigrationOptions = {
-  /** Override global `ddlConfig().concurrentIndexes` when rewriting Prisma-native `CREATE INDEX`. */
+  /** Override the engine global `prismaDdl.concurrentIndexes` when rewriting Prisma-native `CREATE INDEX`. */
   readonly concurrentIndexes?: boolean;
 };
 
@@ -96,11 +70,13 @@ export type PostgresDdlHandle = {
   readonly namespace: string;
   readonly schema: string;
   readonly extensions: readonly string[];
+  /** The definition as plain JSON. Save it beside each migration to pass as the next one's `previous`. */
+  readonly definition: PostgresDdlInput;
   /** Ensure all declared PostgreSQL extensions exist (idempotent pre-step before Prisma). */
   ensureExtensions(connection: SqlConnection): Promise<void>;
   /** Reconcile managed objects against a live PostgreSQL database (for `db push` / dev / tests). */
   sync(connection: SqlConnection, options?: PostgresSyncOptions): Promise<SyncResult>;
-  /** Read-only catalog verification (presence, digests, convalidated, indisvalid, tgenabled, orphans). */
+  /** Read-only catalog verification (presence, digests, convalidated, indisvalid, orphans). */
   verify(connection: SqlConnection): Promise<VerifyResult>;
   /** Assert `verify()` succeeds or throw `DdlError('verificationFailed')`. */
   verifyOrThrow(connection: SqlConnection): Promise<void>;
@@ -115,13 +91,13 @@ export type PostgresDdlHandle = {
     pendingMigrationSqls: readonly string[],
   ): Promise<PrebuildConcurrentResult>;
   /** Render `{ before, after }` SQL delta from `previous` (`null` = full spec for baseline). */
-  migrationSqlParts(previous: PostgresDdlHandle | null): MigrationSqlParts;
+  migrationSqlParts(previous: PostgresDdlInput | null): MigrationSqlParts;
   /**
    * Compose a self-contained migration or baseline (`previous = null`) SQL script combining
    * extensions, drops of removed/changed objects (`before`), Prisma SQL, and newly declared objects (`after`).
    */
   composeMigrationSql(
-    previous: PostgresDdlHandle | null,
+    previous: PostgresDdlInput | null,
     prismaMigrationSql?: string,
     options?: PostgresComposeMigrationOptions,
   ): string;

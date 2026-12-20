@@ -1,11 +1,6 @@
 import { parseOwnedMarker } from '../reconcile';
 import type { DdlDiagnostic, DdlObjectKind, SqlConnection, VerifyResult } from '../types';
-import {
-  declaredPostgresObjects,
-  fetchPostgresCatalog,
-  indexPostgresCatalog,
-  isEnabledTriggerMode,
-} from './inspect';
+import { declaredPostgresObjects, fetchPostgresCatalog, indexPostgresCatalog } from './inspect';
 import type { NormalizedPostgresSpec } from './normalize';
 import { postgresCatalogDigest } from './render';
 
@@ -31,7 +26,6 @@ const verifyOwnedPostgresObject = (params: {
     });
     return;
   }
-  params.extraChecks?.();
   const marker = parseOwnedMarker(name, row.comment, namespace, kind);
   if (!marker) {
     diagnostics.push({
@@ -43,6 +37,7 @@ const verifyOwnedPostgresObject = (params: {
     });
     return;
   }
+  params.extraChecks?.();
   if (marker.specDigest !== expectedSpecDigest) {
     diagnostics.push({
       code: 'specDrift',
@@ -107,8 +102,27 @@ export const verifyPostgresDdl = async (
   }
 
   for (const idx of spec.expressionIndexes) {
-    const rawRow = indexed.indexes.get(idx.objectName);
-    const row = rawRow && rawRow.tableName === idx.table ? rawRow : undefined;
+    const row = indexed.indexes.get(idx.objectName);
+    if (row && row.tableName !== idx.table) {
+      diagnostics.push({
+        code: 'unmanagedConflict',
+        kind: 'expressionIndex',
+        name: idx.objectName,
+        table: idx.table,
+        message: `Index '${idx.objectName}' exists on different table '${row.tableName}'`,
+      });
+      continue;
+    }
+    if (row && !row.isValid && row.comment === null) {
+      diagnostics.push({
+        code: 'invalidIndex',
+        kind: 'expressionIndex',
+        name: idx.objectName,
+        table: idx.table,
+        message: `Expression index '${idx.objectName}' is INVALID: its concurrent build was interrupted`,
+      });
+      continue;
+    }
     verifyOwnedPostgresObject({
       diagnostics,
       label: 'Expression index',
@@ -155,44 +169,6 @@ export const verifyPostgresDdl = async (
     });
   }
 
-  for (const imm of spec.immutables) {
-    const row = indexed.triggers.entry(imm.table, imm.triggerName);
-    const fnRow = indexed.functions.get(imm.functionName);
-    verifyOwnedPostgresObject({
-      diagnostics,
-      label: 'Immutable trigger',
-      kind: 'immutable',
-      name: imm.triggerName,
-      table: imm.table,
-      namespace: spec.namespace,
-      expectedSpecDigest: imm.specDigest,
-      row,
-      extraChecks: () => {
-        if (row && !isEnabledTriggerMode(row.enabled)) {
-          diagnostics.push({
-            code: 'disabledTrigger',
-            kind: 'immutable',
-            name: imm.triggerName,
-            table: imm.table,
-            message: `Immutable trigger '${imm.triggerName}' is not enabled (tgenabled = '${row.enabled}')`,
-          });
-        }
-        if (
-          row &&
-          (!fnRow || !parseOwnedMarker(fnRow.name, fnRow.comment, spec.namespace, 'immutable'))
-        ) {
-          diagnostics.push({
-            code: 'unmanagedConflict',
-            kind: 'immutable',
-            name: imm.functionName,
-            table: imm.table,
-            message: `Immutable trigger function '${imm.functionName}' is missing matching prisma-ddl ownership`,
-          });
-        }
-      },
-    });
-  }
-
   const declared = declaredPostgresObjects(spec);
   for (const c of catalog.constraints) {
     const kind = c.constraintType === 'exclusion' ? 'exclusion' : 'check';
@@ -219,39 +195,5 @@ export const verifyPostgresDdl = async (
       });
     }
   }
-  for (const trg of catalog.triggers) {
-    if (!parseOwnedMarker(trg.name, trg.comment, spec.namespace, 'immutable')) continue;
-    if (!declared.triggers.has(trg.tableName, trg.name)) {
-      diagnostics.push({
-        code: 'orphan',
-        kind: 'immutable',
-        name: trg.name,
-        table: trg.tableName,
-        message: `Owned immutable trigger '${trg.name}' on '${trg.tableName}' is no longer declared`,
-      });
-    }
-  }
-  const orphanTriggerFunctions = new Set(
-    catalog.triggers
-      .filter(
-        (trg) =>
-          parseOwnedMarker(trg.name, trg.comment, spec.namespace, 'immutable') &&
-          !declared.triggers.has(trg.tableName, trg.name),
-      )
-      .map((trg) => trg.functionName),
-  );
-  for (const fn of catalog.functions) {
-    if (orphanTriggerFunctions.has(fn.name)) continue;
-    if (!parseOwnedMarker(fn.name, fn.comment, spec.namespace, 'immutable')) continue;
-    if (!declared.functions.has(fn.name)) {
-      diagnostics.push({
-        code: 'orphan',
-        kind: 'immutable',
-        name: fn.name,
-        message: `Owned immutable function '${fn.name}' is no longer declared`,
-      });
-    }
-  }
-
   return { ok: diagnostics.length === 0, diagnostics };
 };

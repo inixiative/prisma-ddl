@@ -2,16 +2,20 @@ import { DdlError } from './errors';
 import {
   assertSimpleSqlName,
   assertSqlExpression,
-  globalWeakMap,
   managedObjectName,
   managedPrefix,
   type ParsedMarker,
   parseMarker,
   specDigest,
 } from './naming';
-import type { DdlDialect, DdlObjectKind, SqlConnection, VerifyResult } from './types';
+import type { DdlObjectKind, SqlConnection, VerifyResult } from './types';
 
 export const BASE_SYNC_OPTION_KEYS: ReadonlySet<string> = new Set(['replaceChanged', 'prune']);
+
+export const POSTGRES_ONLY_SYNC_OPTION_KEYS: ReadonlySet<string> = new Set([
+  'concurrentIndexes',
+  'stagedCheckValidation',
+]);
 
 /** Nested table -> name lookup map (zero NUL-delimited composite string keys). */
 export class TableObjectMap<Value> {
@@ -68,49 +72,25 @@ export const makeVerifyOrThrow =
     }
   };
 
-export type SpecRegistry<
-  Handle extends object,
-  Spec extends { namespace: string; schema?: string },
-> = {
-  register(handle: Handle, spec: Spec): void;
-  resolvePrevious(previous: Handle | null, current: Spec): Spec | null;
-};
-
-export const makeSpecRegistry = <
-  Handle extends object,
+/** Normalize the definition the last migration was composed from, which must name the same objects. */
+export const previousSpecOf = <
+  Definition,
   Spec extends { readonly namespace: string; readonly schema?: string },
 >(
-  dialect: DdlDialect,
-): SpecRegistry<Handle, Spec> => {
-  const store = globalWeakMap<Handle, Spec>(`@inixiative/prisma-ddl/specs/${dialect}@1`);
-  return {
-    register(handle, spec) {
-      store.set(handle, spec);
-    },
-    resolvePrevious(previous, current) {
-      if (!previous) return null;
-      const prevSpec = store.get(previous);
-      if (!prevSpec) {
-        throw new DdlError(
-          'invalidDefinition',
-          `previous handle was not created by ${dialect} defineDdl()`,
-        );
-      }
-      if (prevSpec.namespace !== current.namespace) {
-        throw new DdlError(
-          'invalidDefinition',
-          `previous handle namespace '${prevSpec.namespace}' does not match current namespace '${current.namespace}'`,
-        );
-      }
-      if (prevSpec.schema !== current.schema) {
-        throw new DdlError(
-          'invalidDefinition',
-          `previous handle schema '${prevSpec.schema ?? ''}' does not match current schema '${current.schema ?? ''}'`,
-        );
-      }
-      return prevSpec;
-    },
-  };
+  previous: Definition | null,
+  current: Spec,
+  normalize: (definition: Definition) => Spec,
+): Spec | null => {
+  if (!previous) return null;
+  const previousSpec = normalize(previous);
+  for (const field of ['namespace', 'schema'] as const) {
+    if (previousSpec[field] === current[field]) continue;
+    throw new DdlError(
+      'invalidDefinition',
+      `previous definition ${field} '${previousSpec[field] ?? ''}' does not match current ${field} '${current[field] ?? ''}'`,
+    );
+  }
+  return previousSpec;
 };
 
 export const parseOwnedMarker = (
@@ -160,22 +140,6 @@ export const normalizeCheckConstraints = (
   return out;
 };
 
-export const normalizeImmutableOperations = <Operation extends string>(
-  label: string,
-  operations: readonly Operation[],
-  allowed: ReadonlySet<Operation>,
-): readonly Operation[] => {
-  if (!Array.isArray(operations) || operations.length === 0) {
-    throw new DdlError('invalidDefinition', `${label} must be a non-empty array`);
-  }
-  for (const op of operations) {
-    if (!allowed.has(op)) {
-      throw new DdlError('invalidDefinition', `${label}: unknown operation '${String(op)}'`);
-    }
-  }
-  return [...new Set(operations)].sort() as Operation[];
-};
-
 export type SpecDeltaChunks = {
   /** Statements dropping removed or changed objects (scheduled BEFORE Prisma's migration SQL). */
   readonly drops: readonly string[];
@@ -183,23 +147,22 @@ export type SpecDeltaChunks = {
   readonly creates: readonly string[];
 };
 
+export const asciiLower = (value: string): string =>
+  value.replace(/[A-Z]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 32));
+
 /**
  * Compute separated `drops` (before Prisma DDL) and `creates` (after Prisma DDL) for one object
  * kind between `previous` and `current`. Placing all drops before Prisma SQL guarantees removals
  * succeed even when Prisma drops/renames the table or when one object kind replaces another under
  * the same generated name.
  */
-export const asciiLower = (value: string): string =>
-  value.replace(/[A-Z]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 32));
-
 export const renderSpecDelta = <Item extends { readonly table: string }>(params: {
   readonly current: readonly Item[];
   readonly previous: readonly Item[] | null;
   readonly keyOf: (item: Item) => string;
   readonly digestOf: (item: Item) => string;
   readonly renderDrop: (item: Item) => readonly string[];
-  readonly renderCreate: (item: Item, isReplacement: boolean) => readonly string[];
-  readonly atomicReplace?: boolean;
+  readonly renderCreate: (item: Item) => readonly string[];
   readonly rebuiltTables?: ReadonlySet<string>;
   readonly asciiCaseInsensitiveRebuiltTables?: boolean;
 }): SpecDeltaChunks => {
@@ -210,7 +173,6 @@ export const renderSpecDelta = <Item extends { readonly table: string }>(params:
     digestOf,
     renderDrop,
     renderCreate,
-    atomicReplace,
     rebuiltTables,
     asciiCaseInsensitiveRebuiltTables,
   } = params;
@@ -235,11 +197,8 @@ export const renderSpecDelta = <Item extends { readonly table: string }>(params:
     if (prevItem && digestOf(prevItem) === digestOf(item) && !tableRebuilt) {
       continue;
     }
-    const isReplacement = Boolean(prevItem && !tableRebuilt);
-    if (isReplacement && !atomicReplace) {
-      drops.push(...renderDrop(prevItem as Item));
-    }
-    creates.push(...renderCreate(item, isReplacement));
+    if (prevItem && !tableRebuilt) drops.push(...renderDrop(prevItem));
+    creates.push(...renderCreate(item));
   }
 
   return { drops, creates };

@@ -1,11 +1,7 @@
-import { DdlError } from '../errors';
-import { formatMarker, quoteBacktick, quoteMysqlLiteral } from '../naming';
+import { quoteBacktick, quoteMysqlLiteral } from '../naming';
 import type { NormalizedCheck } from '../reconcile';
 import { skipDelimited, unquoteIdentifier } from '../sqlLex';
-import type { NormalizedMysqlExpressionIndex, NormalizedMysqlImmutable } from './normalize';
-import type { MysqlImmutableOperation } from './types';
-
-const MYSQL_MAX_INDEX_COMMENT_BYTES = 1024;
+import type { NormalizedMysqlExpressionIndex } from './normalize';
 
 const qualifyMysql = (schema: string | undefined, name: string): string =>
   schema ? `${quoteBacktick(schema)}.${quoteBacktick(name)}` : quoteBacktick(name);
@@ -17,61 +13,15 @@ export const renderMysqlCheckDropSql = (table: string, name: string, schema?: st
   `ALTER TABLE ${qualifyMysql(schema, table)} DROP CHECK ${quoteBacktick(name)};`;
 
 export const renderMysqlExpressionIndexCreateSql = (
-  namespace: string,
   idx: NormalizedMysqlExpressionIndex,
   schema?: string,
 ): string => {
   const uniquePart = idx.unique ? 'UNIQUE ' : '';
-  const marker = formatMarker(namespace, 'expressionIndex', idx.key, idx.specDigest);
-  if (Buffer.byteLength(marker, 'utf8') > MYSQL_MAX_INDEX_COMMENT_BYTES) {
-    throw new DdlError(
-      'invalidDefinition',
-      `MySQL index comment marker for '${idx.table}.${idx.key}' exceeds ${MYSQL_MAX_INDEX_COMMENT_BYTES} bytes`,
-    );
-  }
-  return `CREATE ${uniquePart}INDEX ${quoteBacktick(idx.objectName)} ON ${qualifyMysql(schema, idx.table)} ((${idx.expression})) COMMENT ${quoteMysqlLiteral(marker)};`;
+  return `CREATE ${uniquePart}INDEX ${quoteBacktick(idx.objectName)} ON ${qualifyMysql(schema, idx.table)} ((${idx.expression})) COMMENT ${quoteMysqlLiteral(idx.marker)};`;
 };
 
 export const renderMysqlIndexDropSql = (table: string, name: string, schema?: string): string =>
   `DROP INDEX ${quoteBacktick(name)} ON ${qualifyMysql(schema, table)};`;
-
-export const renderMysqlImmutableTriggerBody = (
-  namespace: string,
-  imm: NormalizedMysqlImmutable,
-  op: MysqlImmutableOperation,
-): string => {
-  const event = op.toUpperCase();
-  const marker = formatMarker(namespace, 'immutable', `immutable_${op}`, imm.specDigest);
-  const msg = quoteMysqlLiteral(`Table "${imm.table}" is immutable (${event} blocked)`);
-  const allowVar = imm.allowWhenVariable?.operations.includes(op)
-    ? imm.allowWhenVariable.variable
-    : undefined;
-  return allowVar
-    ? `BEGIN /* ${marker} */ IF NOT (@${allowVar} <=> 1) THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = ${msg}; END IF; END`
-    : `BEGIN /* ${marker} */ SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = ${msg}; END`;
-};
-
-export const renderMysqlImmutableTriggerSql = (
-  namespace: string,
-  imm: NormalizedMysqlImmutable,
-  op: MysqlImmutableOperation,
-  schema?: string,
-): string => {
-  const triggerName = op === 'update' ? imm.updateTriggerName : imm.deleteTriggerName;
-  const event = op.toUpperCase();
-  const body = renderMysqlImmutableTriggerBody(namespace, imm, op);
-  return `CREATE TRIGGER ${qualifyMysql(schema, triggerName)} BEFORE ${event} ON ${qualifyMysql(schema, imm.table)} FOR EACH ROW ${body};`;
-};
-
-export const renderMysqlTriggerDropSql = (triggerName: string, schema?: string): string =>
-  `DROP TRIGGER IF EXISTS ${qualifyMysql(schema, triggerName)};`;
-
-// Strictly anchored to the leading `BEGIN /* prisma-ddl:v1:... */` comment (never matches inside string literals).
-const MYSQL_TRIGGER_MARKER_RE = /^\s*BEGIN\s+\/\*\s*(prisma-ddl:v1:[^\s*]+)\s*\*\//i;
-
-/** Extract the leading embedded `prisma-ddl:v1:...` marker comment from a MySQL trigger body, if present. */
-export const extractMysqlTriggerMarker = (statement: string): string | undefined =>
-  MYSQL_TRIGGER_MARKER_RE.exec(statement)?.[1];
 
 const NON_CALL_KEYWORDS = new Set([
   'and',

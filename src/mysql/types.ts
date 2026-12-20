@@ -13,34 +13,9 @@ export type MysqlExpressionIndex = {
   readonly unique?: boolean;
 };
 
-export type MysqlImmutableOperation = 'update' | 'delete';
-
-export type MysqlImmutableException = {
-  /**
-   * MySQL user session variable name (without leading `@`, e.g. `'appAllowAuditPurge'`).
-   * Permits the listed operations when `SET @<variable> = 1` is active on the connection.
-   * Guarded immutability (prevents accidental mutations; not a privilege boundary).
-   */
-  readonly variable: string;
-  /** Explicit subset of operations permitted when `@<variable> = 1`. */
-  readonly operations: readonly MysqlImmutableOperation[];
-};
-
-export type MysqlImmutablePolicy =
-  | true
-  | {
-      /** Explicit connection-variable exception (`SET @<variable> = 1`) for maintenance/retention. */
-      readonly allowWhenVariable?: MysqlImmutableException;
-    };
-
 export type MysqlTableDdl = {
   readonly checkConstraints?: Readonly<Record<string, string>>;
   readonly expressionIndexes?: Readonly<Record<string, MysqlExpressionIndex>>;
-  /**
-   * Generates `BEFORE UPDATE` and `BEFORE DELETE` triggers raising `SQLSTATE '45000'`.
-   * Note: MySQL `TRUNCATE TABLE` and foreign-key cascades do not fire triggers.
-   */
-  readonly immutable?: MysqlImmutablePolicy;
 };
 
 export type MysqlDdlInput = {
@@ -56,6 +31,8 @@ export type MysqlDdlHandle = {
   readonly dialect: 'mysql';
   readonly namespace: string;
   readonly schema?: string;
+  /** The definition as plain JSON. Save it beside each migration to pass as the next one's `previous`. */
+  readonly definition: MysqlDdlInput;
   /** Reconcile managed objects against a live MySQL 8 database. */
   sync(connection: SqlConnection, options?: SyncOptions): Promise<SyncResult>;
   /** Read-only `information_schema` verification (presence, enforcement, drift, expressions, orphans). */
@@ -65,7 +42,7 @@ export type MysqlDdlHandle = {
   /** Drop all objects owned by this namespace. */
   dropManaged(connection: SqlConnection): Promise<readonly string[]>;
   /** Render `before` / `after` SQL delta from `previous` (or full baseline when `null`). */
-  migrationSqlParts(previous: MysqlDdlHandle | null): MigrationSqlParts;
+  migrationSqlParts(previous: MysqlDdlInput | null): MigrationSqlParts;
   /** Compose a migration or baseline SQL script combining Prisma SQL and managed DDL delta. */
-  composeMigrationSql(previous: MysqlDdlHandle | null, prismaMigrationSql?: string): string;
+  composeMigrationSql(previous: MysqlDdlInput | null, prismaMigrationSql?: string): string;
 };

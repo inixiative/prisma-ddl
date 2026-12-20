@@ -48,13 +48,6 @@ describe('verbs', () => {
     expect(missing).toEqual([]);
   });
 
-  test('non-PostgreSQL subpaths do not export PostgreSQL-only execution config helpers', () => {
-    expect('configureDdl' in mysqlApi).toBe(false);
-    expect('ddlConfig' in mysqlApi).toBe(false);
-    expect('configureDdl' in sqliteApi).toBe(false);
-    expect('ddlConfig' in sqliteApi).toBe(false);
-  });
-
   test('no public or internal function name starts with get', () => {
     for (const mod of [rootApi, postgresApi, mysqlApi, sqliteApi]) {
       expect(Object.keys(mod).filter((name) => /^get[A-Z]/.test(name))).toEqual([]);
@@ -72,6 +65,7 @@ describe('verbs', () => {
 
   test('every internal verb module in docs/VERBS.md exists', () => {
     for (const modulePath of [
+      'src/engineGlobals.ts',
       'src/naming.ts',
       'src/sqlLex.ts',
       'src/prismaMigrations.ts',

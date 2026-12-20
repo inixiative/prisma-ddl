@@ -4,7 +4,7 @@ import type { DdlDiagnostic, SqlConnection, VerifyResult } from '../types';
 import { declaredMysqlObjects, fetchMysqlCatalog, indexMysqlCatalog } from './inspect';
 import type { NormalizedMysqlSpec } from './normalize';
 import { normalizeMysqlClause } from './render';
-import { compareMysqlTrigger, isOwnedMysqlTrigger, matchesMysqlIndexKeyParts } from './sync';
+import { matchesMysqlIndexKeyParts } from './sync';
 
 export const verifyMysqlDdl = async (
   connection: SqlConnection,
@@ -63,15 +63,6 @@ export const verifyMysqlDdl = async (
       });
       continue;
     }
-    if (!row.hasExpressions) {
-      diagnostics.push({
-        code: 'plainColumnIndex',
-        kind: 'expressionIndex',
-        name: idx.objectName,
-        table: idx.table,
-        message: `Index '${idx.objectName}' has no functional expression in MySQL`,
-      });
-    }
     const marker = parseOwnedMarker(row.name, row.comment, spec.namespace, 'expressionIndex');
     if (!marker) {
       diagnostics.push({
@@ -80,6 +71,16 @@ export const verifyMysqlDdl = async (
         name: idx.objectName,
         table: idx.table,
         message: `Expression index '${idx.objectName}' exists without matching prisma-ddl marker`,
+      });
+      continue;
+    }
+    if (!row.hasExpressions) {
+      diagnostics.push({
+        code: 'plainColumnIndex',
+        kind: 'expressionIndex',
+        name: idx.objectName,
+        table: idx.table,
+        message: `Index '${idx.objectName}' has no functional expression in MySQL`,
       });
       continue;
     }
@@ -99,41 +100,6 @@ export const verifyMysqlDdl = async (
         table: idx.table,
         message: `Expression index '${idx.objectName}' key parts were modified out of band`,
       });
-    }
-  }
-
-  for (const imm of spec.immutables) {
-    for (const op of ['update', 'delete'] as const) {
-      const triggerName = op === 'update' ? imm.updateTriggerName : imm.deleteTriggerName;
-      const row = indexed.triggers.get(triggerName);
-      if (!row) {
-        diagnostics.push({
-          code: 'missing',
-          kind: 'immutable',
-          name: triggerName,
-          table: imm.table,
-          message: `Immutable trigger '${triggerName}' is missing on '${imm.table}'`,
-        });
-        continue;
-      }
-      const triggerMatch = compareMysqlTrigger(row, spec.namespace, imm, op);
-      if (!triggerMatch.tableMatches || !triggerMatch.owned) {
-        diagnostics.push({
-          code: 'unmanagedConflict',
-          kind: 'immutable',
-          name: triggerName,
-          table: imm.table,
-          message: `Trigger '${triggerName}' exists on '${row.tableName}' without matching prisma-ddl ownership`,
-        });
-      } else if (!triggerMatch.matches) {
-        diagnostics.push({
-          code: 'catalogDrift',
-          kind: 'immutable',
-          name: triggerName,
-          table: imm.table,
-          message: `Immutable trigger '${triggerName}' definition differs from declaration`,
-        });
-      }
     }
   }
 
@@ -163,17 +129,5 @@ export const verifyMysqlDdl = async (
       });
     }
   }
-  for (const trg of catalog.triggers) {
-    if (isOwnedMysqlTrigger(trg, spec.namespace) && !declared.triggers.has(trg.name)) {
-      diagnostics.push({
-        code: 'orphan',
-        kind: 'immutable',
-        name: trg.name,
-        table: trg.tableName,
-        message: `Owned immutable trigger '${trg.name}' on '${trg.tableName}' is no longer declared`,
-      });
-    }
-  }
-
   return { ok: diagnostics.length === 0, diagnostics };
 };

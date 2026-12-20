@@ -24,19 +24,10 @@ export type MysqlIndexRow = {
   readonly comment: string;
 };
 
-export type MysqlTriggerRow = {
-  readonly tableName: string;
-  readonly name: string;
-  readonly timing: string;
-  readonly event: string;
-  readonly statement: string;
-};
-
 export type MysqlCatalogSnapshot = {
   readonly schema: string;
   readonly checks: readonly MysqlCheckRow[];
   readonly indexes: readonly MysqlIndexRow[];
-  readonly triggers: readonly MysqlTriggerRow[];
 };
 
 const parseMysqlVersion = (raw: string): [number, number, number] | null => {
@@ -117,7 +108,6 @@ export const indexMysqlCatalog = (catalog: MysqlCatalogSnapshot) => ({
     (i) => i.name,
     { caseInsensitiveTable: true },
   ),
-  triggers: new Map(catalog.triggers.map((t) => [t.name, t])),
 });
 
 export const declaredMysqlObjects = (spec: NormalizedMysqlSpec) => {
@@ -125,10 +115,7 @@ export const declaredMysqlObjects = (spec: NormalizedMysqlSpec) => {
   for (const c of spec.checks) checks.set(c.table, c.objectName, true);
   const indexes = new TableObjectMap<true>({ caseInsensitiveTable: true });
   for (const idx of spec.expressionIndexes) indexes.set(idx.table, idx.objectName, true);
-  const triggers = new Set(
-    spec.immutables.flatMap((im) => [im.updateTriggerName, im.deleteTriggerName]),
-  );
-  return { checks, indexes, triggers };
+  return { checks, indexes };
 };
 
 export const fetchMysqlCatalog = async (
@@ -248,29 +235,10 @@ export const fetchMysqlCatalog = async (
     }
   }
 
-  const triggerRows = await connection.query<Record<string, unknown>>(`
-    SELECT
-      EVENT_OBJECT_TABLE AS tableName,
-      TRIGGER_NAME AS name,
-      ACTION_TIMING AS timing,
-      EVENT_MANIPULATION AS event,
-      ACTION_STATEMENT AS statement
-    FROM information_schema.TRIGGERS
-    WHERE TRIGGER_SCHEMA = ${schemaLiteral}
-    ORDER BY EVENT_OBJECT_TABLE, TRIGGER_NAME
-  `);
-
   return {
     schema,
     checks,
     indexes,
-    triggers: triggerRows.map((row) => ({
-      tableName: String(row.tableName),
-      name: String(row.name),
-      timing: String(row.timing ?? ''),
-      event: String(row.event ?? ''),
-      statement: String(row.statement ?? ''),
-    })),
   };
 };
 

@@ -1,20 +1,22 @@
-import { ddlConfig } from '../config';
+import { engineGlobals } from '@inixiative/globals';
 import { DdlError } from '../errors';
 import { assertNoUnknownKeys } from '../naming';
-import { BASE_SYNC_OPTION_KEYS, type NormalizedCheck, parseOwnedMarker } from '../reconcile';
+import {
+  BASE_SYNC_OPTION_KEYS,
+  type NormalizedCheck,
+  POSTGRES_ONLY_SYNC_OPTION_KEYS,
+  parseOwnedMarker,
+} from '../reconcile';
 import type { DdlObjectKind, SqlConnection, SyncResult } from '../types';
 import {
   declaredPostgresObjects,
   fetchPostgresCatalog,
   fetchPostgresIndexHasExpressions,
   indexPostgresCatalog,
-  isEnabledTriggerMode,
-  type PostgresFunctionRow,
 } from './inspect';
 import type {
   NormalizedPostgresExclusion,
   NormalizedPostgresExpressionIndex,
-  NormalizedPostgresImmutable,
   NormalizedPostgresSpec,
 } from './normalize';
 import {
@@ -26,18 +28,14 @@ import {
   renderPostgresExclusionAddSql,
   renderPostgresExpressionIndexCreateSql,
   renderPostgresExtensionSql,
-  renderPostgresFunctionDropSql,
-  renderPostgresImmutableInstallBlock,
   renderPostgresIndexDropSql,
   renderPostgresIndexMarkerBlock,
-  renderPostgresTriggerDropSql,
 } from './render';
 import type { PostgresSyncOptions } from './types';
 
 const POSTGRES_SYNC_OPTION_KEYS = new Set([
   ...BASE_SYNC_OPTION_KEYS,
-  'concurrentIndexes',
-  'stagedCheckValidation',
+  ...POSTGRES_ONLY_SYNC_OPTION_KEYS,
 ]);
 
 export const ensurePostgresExtensions = async (
@@ -95,36 +93,6 @@ const installPostgresExclusion = async (
 ): Promise<void> => {
   await connection.execute(renderPostgresExclusionAddSql(spec.schema, excl));
   await connection.execute(renderPostgresConstraintMarkerBlock(spec.namespace, spec.schema, excl));
-};
-
-const assertOwnedOrAbsentFunction = (
-  functions: ReadonlyMap<string, PostgresFunctionRow>,
-  functionName: string,
-  namespace: string,
-): void => {
-  const existingFn = functions.get(functionName);
-  if (
-    existingFn &&
-    !parseOwnedMarker(existingFn.name, existingFn.comment, namespace, 'immutable')
-  ) {
-    throw new DdlError(
-      'unmanagedConflict',
-      `Function '${functionName}' already exists without prisma-ddl ownership`,
-    );
-  }
-};
-
-const installPostgresImmutable = async (
-  connection: SqlConnection,
-  spec: NormalizedPostgresSpec,
-  imm: NormalizedPostgresImmutable,
-  functions: ReadonlyMap<string, PostgresFunctionRow>,
-  dropExistingTrigger = false,
-): Promise<void> => {
-  assertOwnedOrAbsentFunction(functions, imm.functionName, spec.namespace);
-  await connection.execute(
-    renderPostgresImmutableInstallBlock(spec.namespace, spec.schema, imm, { dropExistingTrigger }),
-  );
 };
 
 const reconcileOwnedPostgresObject = async (params: {
@@ -185,15 +153,10 @@ export const syncPostgresDdl = async (
   spec: NormalizedPostgresSpec,
   options: PostgresSyncOptions = {},
 ): Promise<SyncResult> => {
-  assertNoUnknownKeys(
-    'sync options',
-    options as Record<string, unknown>,
-    POSTGRES_SYNC_OPTION_KEYS,
-    'postgresql',
-  );
-  const globalCfg = ddlConfig();
-  const concurrent = options.concurrentIndexes ?? globalCfg.concurrentIndexes;
-  const stagedCheckValidation = options.stagedCheckValidation ?? globalCfg.stagedCheckValidation;
+  assertNoUnknownKeys('sync options', options, POSTGRES_SYNC_OPTION_KEYS, 'postgresql');
+  const concurrent = options.concurrentIndexes ?? engineGlobals.get('prismaDdl.concurrentIndexes');
+  const stagedCheckValidation =
+    options.stagedCheckValidation ?? engineGlobals.get('prismaDdl.stagedCheckValidation');
   const replaceChanged = options.replaceChanged ?? false;
   const prune = options.prune ?? false;
 
@@ -262,12 +225,6 @@ export const syncPostgresDdl = async (
       buckets.repaired.push(idx.objectName);
       continue;
     }
-    if (existing && !existing.hasExpressions) {
-      throw new DdlError(
-        'plainColumnIndex',
-        `Existing index '${idx.objectName}' has no expression columns (pg_index.indexprs IS NULL)`,
-      );
-    }
     await reconcileOwnedPostgresObject({
       label: `Expression index on '${idx.table}'`,
       name: idx.objectName,
@@ -308,30 +265,6 @@ export const syncPostgresDdl = async (
     });
   }
 
-  for (const imm of spec.immutables) {
-    const existing = indexed.triggers.entry(imm.table, imm.triggerName);
-    if (existing) {
-      assertOwnedOrAbsentFunction(indexed.functions, imm.functionName, spec.namespace);
-    }
-    await reconcileOwnedPostgresObject({
-      label: `Immutable trigger on '${imm.table}'`,
-      name: imm.triggerName,
-      kind: 'immutable',
-      namespace: spec.namespace,
-      expectedSpecDigest: imm.specDigest,
-      replaceChanged,
-      existing,
-      onCreate: () => installPostgresImmutable(connection, spec, imm, indexed.functions, false),
-      onRepair: async () => {
-        if (!existing || isEnabledTriggerMode(existing.enabled)) return false;
-        await installPostgresImmutable(connection, spec, imm, indexed.functions, true);
-        return true;
-      },
-      onReplace: () => installPostgresImmutable(connection, spec, imm, indexed.functions, true),
-      buckets,
-    });
-  }
-
   if (prune) {
     const declared = declaredPostgresObjects(spec);
     for (const c of catalog.constraints) {
@@ -347,33 +280,6 @@ export const syncPostgresDdl = async (
       if (!declared.indexes.has(idx.name)) {
         await connection.execute(renderPostgresIndexDropSql(spec.schema, idx.name, concurrent));
         pruned.push(idx.name);
-      }
-    }
-    const droppedFunctions = new Set<string>();
-    for (const trg of catalog.triggers) {
-      if (!parseOwnedMarker(trg.name, trg.comment, spec.namespace, 'immutable')) continue;
-      if (!declared.triggers.has(trg.tableName, trg.name)) {
-        await connection.execute(
-          renderPostgresTriggerDropSql(spec.schema, trg.tableName, trg.name),
-        );
-        const fn = indexed.functions.get(trg.functionName);
-        if (fn && parseOwnedMarker(fn.name, fn.comment, spec.namespace, 'immutable')) {
-          await connection.execute(
-            renderPostgresFunctionDropSql(spec.namespace, spec.schema, trg.functionName),
-          );
-          droppedFunctions.add(trg.functionName);
-        }
-        pruned.push(trg.name);
-      }
-    }
-    for (const fn of catalog.functions) {
-      if (droppedFunctions.has(fn.name)) continue;
-      if (!parseOwnedMarker(fn.name, fn.comment, spec.namespace, 'immutable')) continue;
-      if (!declared.functions.has(fn.name)) {
-        await connection.execute(
-          renderPostgresFunctionDropSql(spec.namespace, spec.schema, fn.name),
-        );
-        pruned.push(fn.name);
       }
     }
   }
@@ -392,28 +298,7 @@ export const dropManagedPostgresDdl = async (
   spec: NormalizedPostgresSpec,
 ): Promise<readonly string[]> => {
   const catalog = await fetchPostgresCatalog(connection, spec.schema);
-  const indexed = indexPostgresCatalog(catalog);
   const dropped: string[] = [];
-  const droppedFunctions = new Set<string>();
-
-  for (const trg of catalog.triggers) {
-    if (!parseOwnedMarker(trg.name, trg.comment, spec.namespace, 'immutable')) continue;
-    await connection.execute(renderPostgresTriggerDropSql(spec.schema, trg.tableName, trg.name));
-    const fn = indexed.functions.get(trg.functionName);
-    if (fn && parseOwnedMarker(fn.name, fn.comment, spec.namespace, 'immutable')) {
-      await connection.execute(
-        renderPostgresFunctionDropSql(spec.namespace, spec.schema, trg.functionName),
-      );
-      droppedFunctions.add(trg.functionName);
-    }
-    dropped.push(trg.name);
-  }
-  for (const fn of catalog.functions) {
-    if (droppedFunctions.has(fn.name)) continue;
-    if (!parseOwnedMarker(fn.name, fn.comment, spec.namespace, 'immutable')) continue;
-    await connection.execute(renderPostgresFunctionDropSql(spec.namespace, spec.schema, fn.name));
-    dropped.push(fn.name);
-  }
   for (const idx of catalog.indexes) {
     if (!parseOwnedMarker(idx.name, idx.comment, spec.namespace, 'expressionIndex')) continue;
     await connection.execute(renderPostgresIndexDropSql(spec.schema, idx.name, false));

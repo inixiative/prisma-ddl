@@ -1,8 +1,8 @@
 # `@inixiative/prisma-ddl`
 
-Declarative SQL DDL for the parts of a Prisma 7 database that `schema.prisma` cannot express: **extensions**, **check constraints**, **expression indexes**, **exclusion constraints**, and **immutable (append-only) tables**. You declare them once in TypeScript; the library creates, verifies, repairs, and removes them on a live database (`db push` workflow) and writes them into Prisma migration files (`migrate` workflow).
+Declarative SQL DDL for the parts of a Prisma 7 database that `schema.prisma` cannot express: **extensions**, **check constraints**, **expression indexes**, and **exclusion constraints**. You declare them once in TypeScript; the library creates, verifies, repairs, and removes them on a live database (`db push` workflow) and writes them into Prisma migration files (`migrate` workflow).
 
-- Zero runtime dependencies.
+- One peer dependency, [`@inixiative/globals`](https://www.npmjs.com/package/@inixiative/globals), which holds the two engine settings.
 - One entry point per dialect: `@inixiative/prisma-ddl/postgresql`, `/mysql`, `/sqlite`. A feature a dialect does not support is a type error and a runtime `DdlError`.
 - The library only touches objects it owns. Every object it creates carries a generated name (`ixddl_<namespace>_…`) and, where the database allows it, an ownership marker. Anything else in the database is left alone.
 
@@ -20,7 +20,6 @@ Declarative SQL DDL for the parts of a Prisma 7 database that `schema.prisma` ca
   - [A.2 `checkConstraints`](#a2-checkconstraints)
   - [A.3 `expressionIndexes`](#a3-expressionindexes)
   - [A.4 `exclusionConstraints`](#a4-exclusionconstraints)
-  - [A.5 `immutable`](#a5-immutable)
 - [Appendix B: Operations](#appendix-b-operations)
 - [Appendix C: Ownership, naming, and markers](#appendix-c-ownership-naming-and-markers)
 - [Appendix D: Diagnostic codes](#appendix-d-diagnostic-codes)
@@ -38,7 +37,6 @@ Prisma 7 manages tables, foreign keys, plain-column B-tree indexes, partial uniq
 | `CHECK` constraints | Not expressible | `checkConstraints` |
 | Indexes over expressions (`lower("email")`, PostGIS points from JSON) | Not expressible | `expressionIndexes` |
 | PostgreSQL `EXCLUDE` constraints | Not expressible | `exclusionConstraints` |
-| Triggers | Not expressible | `immutable` (the one trigger pattern this library ships) |
 
 Rule of thumb: **if `schema.prisma` can express it, declare it there.** Plain-column indexes in particular must stay in `schema.prisma`; the library refuses to create one (see [`plainColumnIndex`](#appendix-e-error-codes)).
 
@@ -68,11 +66,6 @@ export const ddl = defineDdl({
         noRoomOverlap: { elements: [`"roomId" WITH =`, `tstzrange("startsAt", "endsAt") WITH &&`] },
       },
     },
-    AuditLog: {
-      immutable: {
-        allowWhenSetting: { setting: 'app.allowAuditPurge', operations: ['delete'] },
-      },
-    },
   },
 });
 ```
@@ -96,17 +89,19 @@ Re-running `prisma db push` keeps every managed object, and `prisma migrate diff
 // Baseline (first migration): Prisma's full diff plus every managed object.
 //   prisma migrate diff --from-empty --to-schema ./schema.prisma --script > prisma.sql
 const baselineSql = ddl.composeMigrationSql(null, prismaSql);
+writeFileSync('prisma/ddl.snapshot.json', JSON.stringify(ddl.definition, null, 2));
 
-// Every later migration: a handle for the spec as it was at the previous migration,
-// a handle for the spec now, and the SQL Prisma generated for this migration.
-const migrationSql = ddlNow.composeMigrationSql(ddlPrevious, prismaMigrationSql);
+// Every later migration: the definition saved by the previous one, and the SQL Prisma generated.
+const previous = JSON.parse(readFileSync('prisma/ddl.snapshot.json', 'utf8'));
+const migrationSql = ddl.composeMigrationSql(previous, prismaMigrationSql);
+writeFileSync('prisma/ddl.snapshot.json', JSON.stringify(ddl.definition, null, 2));
 
 // Write the result to prisma/migrations/<name>/migration.sql, then:
 //   prisma migrate deploy
-await ddlNow.verifyOrThrow(conn);
+await ddl.verifyOrThrow(conn);
 ```
 
-`composeMigrationSql` puts extensions and drops of removed or changed objects **before** Prisma's SQL, and creates **after** it. Keep the previous spec available (a copy beside the migration, or rebuilt from version control) so the delta can be computed.
+`composeMigrationSql` puts extensions and drops of removed or changed objects **before** Prisma's SQL, and creates **after** it. It works out what changed from `ddl.definition`, the definition as plain JSON. Commit the saved file with the migration: without it, the next migration cannot know what to drop.
 
 ## Dialect support at a glance
 
@@ -116,8 +111,7 @@ await ddlNow.verifyOrThrow(conn);
 | `checkConstraints` | Yes; `sync()` adds `NOT VALID` then `VALIDATE` by default | Yes; MySQL 8.0.16+ (MariaDB 10.2.1+); `NOT ENFORCED` is repaired | Not supported (needs a table rebuild) |
 | `expressionIndexes` | `btree` / `gin` / `gist` / `hash`, `unique` (btree only), `where`, `operatorClass`, optional `CONCURRENTLY` | Functional key part, `unique`; MySQL 8.0.13+; not MariaDB | Expression index, `unique`, `where` |
 | `exclusionConstraints` | Yes (`gist` / `spgist`, `where`) | Not supported | Not supported |
-| `immutable` | One statement-level trigger blocking `UPDATE` / `DELETE` / `TRUNCATE`; exemptions via `allowTruncate` and `allowWhenSetting` | Two row-level triggers blocking `UPDATE` / `DELETE`; exemption via `allowWhenVariable` | Two row-level triggers blocking `UPDATE` / `DELETE`; no exemptions |
-| Ownership record | Marker in `COMMENT ON …` (spec digest + catalog digest) | Marker in index `COMMENT` and trigger body; checks by name only | Name only |
+| Ownership record | Marker in `COMMENT ON …` (spec digest + catalog digest) | Marker in index `COMMENT`; checks by name only | Name only |
 
 Version notes: the MySQL minimums are read from `SELECT VERSION()` at `sync()` / `verify()` time and fail with `unsupportedDialectFeature`. SQLite needs 3.9+ for expression indexes; the library does not check the SQLite version.
 
@@ -130,7 +124,15 @@ Two PostgreSQL-only switches change how statements run. Both can be overridden p
 | `concurrentIndexes` | `false` | `sync()` creates, rebuilds, replaces, and prunes managed expression indexes with `CREATE INDEX CONCURRENTLY` / `DROP INDEX CONCURRENTLY` (no write lock on the table, but the connection must not be inside a transaction). `composeMigrationSql()` rewrites Prisma's own `CREATE [UNIQUE] INDEX` statements on tables that the migration does not create or alter into `CREATE … INDEX IF NOT EXISTS`, so `prebuildConcurrentPrismaIndexes()` can build them `CONCURRENTLY` before `prisma migrate deploy` and the migration's statement becomes a no-op. Managed expression indexes inside migrations are never `CONCURRENTLY`. | `sync(conn, { concurrentIndexes })`, `composeMigrationSql(prev, sql, { concurrentIndexes })` |
 | `stagedCheckValidation` | `true` | `sync()` adds new check constraints as `NOT VALID` (brief `ACCESS EXCLUSIVE` lock, no table scan), then runs `VALIDATE CONSTRAINT` (scans existing rows under `SHARE UPDATE EXCLUSIVE`, so reads and writes continue). With `false`, `ADD CONSTRAINT` scans the table while holding `ACCESS EXCLUSIVE`. Migrations always use the single non-staged `ADD CONSTRAINT`. | `sync(conn, { stagedCheckValidation })` |
 
-The process-wide defaults are currently set with `configureDdl` / `withDdlConfig` / `ddlConfig` / `resetDdlConfig` from `/postgresql`; that API is being replaced by the shared `@inixiative/globals` engine-globals contract.
+Set the defaults at boot through [`@inixiative/globals`](https://www.npmjs.com/package/@inixiative/globals), or for one piece of work in a block:
+
+```ts
+import { engineGlobals } from '@inixiative/globals';
+
+engineGlobals.set('prismaDdl.concurrentIndexes', true);
+
+await engineGlobals.withAsync({ 'prismaDdl.stagedCheckValidation': false }, () => ddl.sync(conn));
+```
 
 ---
 
@@ -154,13 +156,12 @@ Per-table keys (`TableDdl`):
 | `checkConstraints` | Yes | Yes | No |
 | `expressionIndexes` | Yes | `expression` and `unique` only | `expression`, `unique`, `where` |
 | `exclusionConstraints` | Yes | No | No |
-| `immutable` | `true` or `{ allowTruncate?, allowWhenSetting? }` | `true` or `{ allowWhenVariable? }` | `true` only |
 
 Rules that apply to every kind:
 
 - **Object keys** (the names inside `checkConstraints`, `expressionIndexes`, `exclusionConstraints`) must match `^[A-Za-z_][A-Za-z0-9_$]*$`. The key becomes part of the database object name and the marker. Renaming a key drops the old object and creates a new one.
 - **SQL strings are inserted verbatim** (trimmed). They are not parameterised; only use trusted, source-controlled text. Empty strings and strings containing a NUL byte are rejected.
-- **Unknown keys are rejected** with `unsupportedDialectFeature`, including typos and options that belong to another dialect.
+- **Unknown keys are rejected.** A key no dialect has at that place, such as a typo, throws `invalidDefinition` and lists the valid ones. A key only another dialect supports throws `unsupportedDialectFeature`.
 - **Generated names must not collide.** Two declarations that produce the same database name in the same database namespace throw `invalidDefinition` (for example an exclusion constraint and an expression index with the same key on one PostgreSQL table, because an exclusion constraint also creates an index of that name).
 
 ### A.1 `extensions`
@@ -186,7 +187,7 @@ defineDdl({ namespace: 'app', extensions: ['pg_trgm', 'btree_gist', 'postgis'] }
 | `ensureExtensions()` | Runs `CREATE EXTENSION IF NOT EXISTS "<name>";` for each extension, in order. Run it before `prisma db push`. The connecting role must be allowed to create the extension. |
 | `sync()` | Calls `ensureExtensions()` first, every time. |
 | `verify()` | Emits `missing` (kind `extension`) for each declared extension not in `pg_extension`. |
-| `composeMigrationSql()` / `migrationSqlParts()` | Puts `CREATE EXTENSION IF NOT EXISTS` in `before` for every extension in the current spec that is not in `previous` (all of them for a baseline). |
+| `composeMigrationSql()` / `migrationSqlParts()` | Puts `CREATE EXTENSION IF NOT EXISTS` in `before` for every extension in the current spec that is not in the previous definition (all of them for a baseline). |
 | `prebuildConcurrentPrismaIndexes()` | Calls `ensureExtensions()` first. |
 | Removal, `prune`, `dropManaged()` | **Never dropped.** Removing an extension from the spec emits nothing; other objects (or other apps) may depend on it. Drop it yourself if you mean to. |
 
@@ -341,7 +342,7 @@ User: {
 | `sync()`: `INVALID` | Drop + rebuild → `repaired` | n/a | n/a |
 | `sync()`: changed or edited out of band | `managedDrift`; with `replaceChanged`: drop then create → `replaced` | Same | Same |
 | `sync()`: same name taken by an unowned index | `unmanagedConflict` (no marker, or on another table) | `unmanagedConflict` (no marker; index names are per table in MySQL) | `unmanagedConflict` (on another table only; ownership is by name) |
-| `sync()`: same name, no expression key | `plainColumnIndex` error | `plainColumnIndex` error | `plainColumnIndex` error |
+| `sync()`: owned index edited to have no expression key | `managedDrift`; with `replaceChanged`: drop then create → `replaced` | `plainColumnIndex` error | `plainColumnIndex` error |
 | `sync({ prune: true })` | Drops owned indexes no longer declared | Drops marked indexes no longer declared | Drops prefixed indexes no longer declared |
 | `verify()` codes | `missing`, `invalidIndex`, `plainColumnIndex`, `unmanagedConflict`, `specDrift`, `catalogDrift`, `orphan` | `missing`, `plainColumnIndex`, `unmanagedConflict`, `specDrift`, `catalogDrift`, `orphan` | `missing`, `plainColumnIndex`, `unmanagedConflict`, `catalogDrift`, `orphan` |
 | Migration `before` | `DROP INDEX IF EXISTS "schema"."name";` | `DROP INDEX … ON …;` | `DROP INDEX IF EXISTS "name";` |
@@ -402,141 +403,6 @@ Booking: {
 ALTER TABLE "public"."Booking" ADD CONSTRAINT "ixddl_app_Booking_noRoomOverlap" EXCLUDE USING gist ("roomId" WITH =, tstzrange("startsAt", "endsAt") WITH &&) WHERE ("cancelledAt" IS NULL);
 ```
 
-### A.5 `immutable`
-
-**What it is.** Makes a table append-only: rows can be inserted, but `UPDATE` and `DELETE` (and on PostgreSQL `TRUNCATE`) raise an error. Use it for audit logs, ledgers, event stores, and anything whose history must not be rewritten by application code. It is **guarded immutability**: it stops accidental and buggy writes from the application. It is not a privilege boundary; a role that can run arbitrary SQL can set the exemption, disable the trigger, or drop it. Use database roles and grants for that.
-
-`INSERT` is never blocked.
-
-#### What is blocked, per dialect
-
-| Operation | PostgreSQL | MySQL | SQLite |
-| --- | --- | --- | --- |
-| `UPDATE` | Blocked; exemptable (`allowWhenSetting`) | Blocked; exemptable (`allowWhenVariable`) | Blocked; no exemption |
-| `DELETE` | Blocked; exemptable (`allowWhenSetting`) | Blocked; exemptable (`allowWhenVariable`) | Blocked; no exemption |
-| `TRUNCATE` | Blocked; allowed by `allowTruncate: true` or exemptable (`allowWhenSetting`) | **Not blocked** (MySQL `TRUNCATE` does not fire triggers) | SQLite has no `TRUNCATE`; `DELETE FROM t` is blocked |
-| Rows removed or changed by a foreign-key cascade | Not covered by this package's tests | **Not blocked** (cascades do not fire triggers in MySQL) | Not covered by this package's tests |
-| `INSERT OR REPLACE` / `REPLACE` conflict delete | n/a | Not covered by this package's tests | **Not blocked** unless `PRAGMA recursive_triggers = ON` |
-| Statement that matches zero rows | Blocked (statement-level trigger fires before any row) | Allowed (row-level) | Allowed (row-level) |
-
-Error raised: PostgreSQL `RAISE EXCEPTION 'Table "AuditLog" is immutable (DELETE blocked)'`; MySQL `SIGNAL SQLSTATE '45000'` with the same message; SQLite `RAISE(ABORT, …)` with the same message.
-
-#### Shape
-
-| Form | Type | Default | PostgreSQL | MySQL | SQLite |
-| --- | --- | --- | --- | --- | --- |
-| Strict | `true` | — | Yes | Yes | Yes (only form) |
-| `allowTruncate` | `boolean` | `false` | Yes | No | No |
-| `allowWhenSetting` | `{ setting: string; operations: ('update' \| 'delete' \| 'truncate')[] }` | none | Yes | No | No |
-| `allowWhenVariable` | `{ variable: string; operations: ('update' \| 'delete')[] }` | none | No | Yes | No |
-
-`operations` must be a non-empty array of known operations (duplicates are removed). `allowTruncate: true` together with `'truncate'` in `allowWhenSetting.operations` throws `invalidDefinition`. On PostgreSQL, `immutable: {}` is the same as `true`.
-
-#### Exemptions (cutouts)
-
-There are exactly three ways to let a write through an immutable table. Each is part of the declaration, so it shows up in review and in the spec digest; changing it is drift like any other change.
-
-**1. Strict: `immutable: true`.** No exemptions. On PostgreSQL this blocks `UPDATE`, `DELETE`, and `TRUNCATE`; on MySQL and SQLite `UPDATE` and `DELETE`.
-
-```ts
-AuditLog: { immutable: true },
-```
-
-**2. PostgreSQL `allowTruncate: true`.** Removes `TRUNCATE` from the trigger's events, so `TRUNCATE` always works (for test database resets) while `UPDATE` and `DELETE` stay blocked. It is unconditional: any caller can truncate.
-
-```ts
-AuditLog: { immutable: { allowTruncate: true } },
-```
-
-**3a. PostgreSQL `allowWhenSetting: { setting, operations }`.** The listed operations are allowed only while the configuration parameter `setting` equals the exact string `'on'` in the current session. Everything else stays blocked, including operations not listed. Use a two-part name (`app.allowAuditPurge`); PostgreSQL only accepts custom parameters that contain a dot. Set it with `SET LOCAL` inside an explicit transaction so it ends with the transaction:
-
-```ts
-AuditLog: {
-  immutable: {
-    allowWhenSetting: { setting: 'app.allowAuditPurge', operations: ['delete'] },
-  },
-},
-```
-
-```sql
-BEGIN;
-SET LOCAL app.allowAuditPurge = 'on';
-DELETE FROM "AuditLog" WHERE "createdAt" < now() - interval '400 days';
-COMMIT;
-```
-
-Run all three statements on the same connection (a `pg` `PoolClient`, or an interactive transaction). With a pool, a plain session-level `SET app.allowAuditPurge = 'on'` stays on that connection after it is returned to the pool and silently exempts the next request that borrows it. In the example above, `UPDATE` would still fail inside the transaction because only `'delete'` is listed.
-
-**3b. MySQL `allowWhenVariable: { variable, operations }`.** The listed operations are allowed only while the user variable `@<variable>` equals `1` (the trigger tests `@variable <=> 1`; `TRUE` also works). `variable` is written without the `@` and must match `^[A-Za-z_][A-Za-z0-9_$]*$`.
-
-```ts
-AuditLog: {
-  immutable: {
-    allowWhenVariable: { variable: 'appAllowAuditPurge', operations: ['delete'] },
-  },
-},
-```
-
-```sql
-SET @appAllowAuditPurge = 1;
-DELETE FROM `AuditLog` WHERE `createdAt` < NOW() - INTERVAL 400 DAY;
-SET @appAllowAuditPurge = NULL;
-```
-
-User variables belong to the connection and are not reset by `COMMIT` or `ROLLBACK`. Take a dedicated connection from the pool (`pool.getConnection()`), and reset the variable in a `finally` block before releasing it. Remember that `TRUNCATE TABLE` and foreign-key cascades bypass the triggers entirely, exempt or not.
-
-**SQLite.** Only `immutable: true`. SQLite has no session variables and no `TRUNCATE`, so there is no exemption. Any object form throws `unsupportedDialectFeature`. Removing rows from an immutable SQLite table means removing the triggers first, which is a schema change (for example `dropManaged()` then `sync()`), not a runtime switch. Also note that `INSERT OR REPLACE` deletes the conflicting row without firing `BEFORE DELETE` triggers unless `PRAGMA recursive_triggers = ON` is set on the connection.
-
-#### Generated objects
-
-| Dialect | Objects | Names |
-| --- | --- | --- |
-| PostgreSQL | One PL/pgSQL function and one `BEFORE UPDATE OR DELETE [OR TRUNCATE] … FOR EACH STATEMENT` trigger. Both carry the marker. | `ixddl_<ns>_<Table>_immutable_fn`, `ixddl_<ns>_<Table>_immutable_trg` |
-| MySQL | `BEFORE UPDATE` and `BEFORE DELETE` `FOR EACH ROW` triggers; the marker is a comment at the start of each body. | `ixddl_<ns>_<Table>_immutable_u`, `…_immutable_d` |
-| SQLite | `BEFORE UPDATE` and `BEFORE DELETE` triggers. | `ixddl_<ns>_<Table>_immutable_u`, `…_immutable_d` |
-
-```sql
--- PostgreSQL trigger function body for allowWhenSetting { setting: 'app.allowAuditPurge', operations: ['delete'] }
-BEGIN
-  IF TG_OP IN ('DELETE') AND pg_catalog.current_setting('app.allowAuditPurge', true) = 'on' THEN
-    RETURN NULL;
-  END IF;
-  RAISE EXCEPTION 'Table "%" is immutable (% blocked)', TG_TABLE_NAME, TG_OP;
-END;
-
-CREATE TRIGGER "ixddl_app_AuditLog_immutable_trg" BEFORE UPDATE OR DELETE OR TRUNCATE ON "public"."AuditLog"
-  FOR EACH STATEMENT EXECUTE FUNCTION "public"."ixddl_app_AuditLog_immutable_fn"();
-
--- MySQL
-CREATE TRIGGER `ixddl_app_AuditLog_immutable_u` BEFORE UPDATE ON `AuditLog` FOR EACH ROW
-  BEGIN /* prisma-ddl:v1:app:immutable:immutable_update:8909f648712e2bcd */ SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Table "AuditLog" is immutable (UPDATE blocked)'; END;
-CREATE TRIGGER `ixddl_app_AuditLog_immutable_d` BEFORE DELETE ON `AuditLog` FOR EACH ROW
-  BEGIN /* prisma-ddl:v1:app:immutable:immutable_delete:8909f648712e2bcd */ IF NOT (@appAllowAuditPurge <=> 1) THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Table "AuditLog" is immutable (DELETE blocked)'; END IF; END;
-
--- SQLite
-CREATE TRIGGER "ixddl_app_AuditLog_immutable_u" BEFORE UPDATE ON "AuditLog" BEGIN SELECT RAISE(ABORT, 'Table "AuditLog" is immutable (UPDATE blocked)'); END;
-CREATE TRIGGER "ixddl_app_AuditLog_immutable_d" BEFORE DELETE ON "AuditLog" BEGIN SELECT RAISE(ABORT, 'Table "AuditLog" is immutable (DELETE blocked)'); END;
-```
-
-#### Operations
-
-**PostgreSQL install block.** Creating, replacing, and repairing the trigger all run one `DO` block, in `sync()` and in migrations alike. Inside one statement it locks the table `IN SHARE ROW EXCLUSIVE MODE`, refuses to continue if a function of the generated name exists without this namespace's marker, optionally drops the old trigger (after checking its marker), runs `CREATE OR REPLACE FUNCTION` and `CREATE TRIGGER`, and stamps both with a marker whose catalog digest covers the trigger definition and the function's language, `SET` options, and source. Because replacement happens inside that one block, the table is never unprotected during a policy change.
-
-| Operation | PostgreSQL | MySQL | SQLite |
-| --- | --- | --- | --- |
-| `sync()`: missing | Install block → `created` (one name: the trigger) | Create both triggers → `created` (two names) | Create both triggers → `created` (two names) |
-| `sync()`: matches | → `unchanged` | → `unchanged` | → `unchanged` |
-| `sync()`: trigger disabled (`ALTER TABLE … DISABLE TRIGGER`) | Install block with drop → `repaired` | n/a | n/a |
-| `sync()`: policy changed, or function/trigger edited out of band (`WHEN (false)`, `ALTER FUNCTION … SET app.allowAuditPurge = 'on'`, new body) | `managedDrift`; with `replaceChanged`: install block with drop → `replaced` | `managedDrift`; with `replaceChanged`: drop + create each trigger → `replaced` | `managedDrift`; with `replaceChanged`: drop + create → `replaced` |
-| `sync()`: name taken without marker | `unmanagedConflict` (trigger or function) | `unmanagedConflict` (also if on another table) | `unmanagedConflict` only if on another table |
-| `sync({ prune: true })` | Drops owned, undeclared triggers and their owned functions, then owned orphan functions | Drops marked, undeclared triggers | Drops prefixed, undeclared triggers |
-| `verify()` codes | `missing`, `disabledTrigger`, `unmanagedConflict` (trigger or function), `specDrift`, `catalogDrift`, `orphan` | `missing`, `unmanagedConflict`, `catalogDrift`, `orphan` | `missing`, `unmanagedConflict`, `catalogDrift`, `orphan` |
-| Migration `before` (removed) | `DROP TRIGGER IF EXISTS …;` + a `DO` block that drops the function only if it carries the marker | `DROP TRIGGER IF EXISTS …;` ×2 | `DROP TRIGGER IF EXISTS …;` ×2 |
-| Migration `after` (added or changed) | Install block (changed policies are replaced inside it; nothing in `before`) | Changed: drops in `before`, `CREATE TRIGGER` ×2 in `after` | `CREATE TRIGGER` ×2 (SQLite has only one policy, so it never "changes") |
-| `dropManaged()` | Drops owned triggers and owned functions | Drops marked triggers | Drops prefixed triggers |
-
-On MySQL, a change of `allowWhenVariable` changes the marker in both trigger bodies, so `verify()` reports it as `catalogDrift` on each trigger.
-
 ---
 
 ## Appendix B: Operations
@@ -554,13 +420,13 @@ On MySQL, a change of `allowWhenVariable` changes the marker in both trigger bod
 | `composeMigrationSql(previous, prismaSql?, options?)` | Yes (`options: { concurrentIndexes? }`) | Yes (no `options`) | Yes (no `options`) | `string` |
 | `prebuildConcurrentPrismaIndexes(conn, pendingMigrationSqls)` | Yes | — | — | `Promise<{ created; repaired; skipped }>` |
 
-Handle properties: `dialect`, `namespace`; `schema` (PostgreSQL always, MySQL when given); `extensions` (PostgreSQL).
+Handle properties: `dialect`, `namespace`; `schema` (PostgreSQL always, MySQL when given); `extensions` (PostgreSQL); `definition`, the input as plain JSON, to save as the next migration's `previous`.
 
 ### `sync(conn, options?)`
 
 Brings the live database in line with the spec. Statements run one at a time through `conn.execute`, not inside a transaction the library opens; if one fails, earlier ones stay applied and the error propagates. Re-running is safe.
 
-Order: PostgreSQL runs `ensureExtensions`, reads the catalog once, then handles checks, expression indexes, exclusion constraints, immutable tables, and finally `prune`. MySQL handles checks, indexes, triggers, then `prune`. SQLite handles indexes, triggers, then `prune`.
+Order: PostgreSQL runs `ensureExtensions`, reads the catalog once, then handles checks, expression indexes, exclusion constraints, and finally `prune`. MySQL handles checks, indexes, then `prune`. SQLite handles indexes, then `prune`.
 
 | Option | Type | Default | Dialects | Effect |
 | --- | --- | --- | --- | --- |
@@ -569,17 +435,17 @@ Order: PostgreSQL runs `ensureExtensions`, reads the catalog once, then handles 
 | `concurrentIndexes` | `boolean` | engine setting (`false`) | PostgreSQL | See [Engine settings](#engine-settings-postgresql). |
 | `stagedCheckValidation` | `boolean` | engine setting (`true`) | PostgreSQL | See [Engine settings](#engine-settings-postgresql). |
 
-`SyncResult` lists generated object names by outcome: `created`, `replaced`, `repaired` (PostgreSQL `VALIDATE`, invalid-index rebuild, disabled-trigger reinstall; MySQL `NOT ENFORCED` re-add; always empty on SQLite), `pruned`, `unchanged`.
+`SyncResult` lists generated object names by outcome: `created`, `replaced`, `repaired` (PostgreSQL `VALIDATE`, invalid-index rebuild; MySQL `NOT ENFORCED` re-add; always empty on SQLite), `pruned`, `unchanged`.
 
 ### `verify(conn)` and `verifyOrThrow(conn)`
 
-`verify` reads the catalog and returns `{ ok, diagnostics }`. It makes no changes. Each diagnostic is `{ code, kind, name, table?, message }`, where `kind` is one of `extension`, `check`, `expressionIndex`, `exclusion`, `immutable`. Codes are listed in [Appendix D](#appendix-d-diagnostic-codes). `verifyOrThrow` throws `DdlError('verificationFailed')` whose message lists every diagnostic as `[code] message`.
+`verify` reads the catalog and returns `{ ok, diagnostics }`. It makes no changes. Each diagnostic is `{ code, kind, name, table?, message }`, where `kind` is one of `extension`, `check`, `expressionIndex`, `exclusion`. Codes are listed in [Appendix D](#appendix-d-diagnostic-codes). `verifyOrThrow` throws `DdlError('verificationFailed')` whose message lists every diagnostic as `[code] message`.
 
 ### `migrationSqlParts(previous)` and `composeMigrationSql(previous, prismaSql?, options?)`
 
 Both compute the delta between `previous` and the current spec; `previous = null` means "everything", for a baseline.
 
-`previous` must be a handle from the same dialect's `defineDdl` with the same `namespace` and `schema`; otherwise `invalidDefinition`.
+`previous` is a definition for the same dialect: `ddl.definition` from an earlier version of the spec, live or parsed back from JSON. A different `namespace` or `schema` throws `invalidDefinition`.
 
 | Change between `previous` and now | `before` (runs before Prisma's SQL) | `after` (runs after Prisma's SQL) |
 | --- | --- | --- |
@@ -587,21 +453,20 @@ Both compute the delta between `previous` and the current spec; `previous = null
 | Object removed | Drop | — |
 | Object added | — | Create (+ marker block on PostgreSQL) |
 | Object changed (spec digest differs) | Drop | Create |
-| PostgreSQL immutable policy changed | — | Install block that replaces atomically |
 | Unchanged | — | — |
-| SQLite table rebuilt by Prisma (`DROP TABLE` / `ALTER TABLE … RENAME TO`) — `composeMigrationSql` only | — | Re-create that table's indexes and triggers, even if unchanged |
+| SQLite table rebuilt by Prisma (`DROP TABLE` / `ALTER TABLE … RENAME TO`) — `composeMigrationSql` only | — | Re-create that table's indexes, even if unchanged |
 
-Drops go before Prisma's SQL so they still succeed when the same migration drops or renames the table, or when one kind replaces another under the same generated name. Within `before`, drops run immutable → indexes → exclusions → checks; within `after`, creates run checks → indexes → exclusions → immutable.
+Drops go before Prisma's SQL so they still succeed when the same migration drops or renames the table, or when one kind replaces another under the same generated name. Within `before`, drops run indexes → exclusions → checks; within `after`, creates run checks → indexes → exclusions.
 
 `composeMigrationSql` returns `before`, then Prisma's SQL, then `after`. A leading `CREATE SCHEMA IF NOT EXISTS …;` from Prisma stays first. On PostgreSQL with `concurrentIndexes`, it also rewrites Prisma's index statements as described in [Engine settings](#engine-settings-postgresql).
 
-Migration SQL differs from `sync()` in three ways: PostgreSQL checks are added in one `ADD CONSTRAINT` (no `NOT VALID`), managed indexes are never `CONCURRENTLY`, and there is no live catalog to compare against, so a name collision surfaces as a database error when the migration runs (the PostgreSQL immutable block raises `… already exists without prisma-ddl ownership`).
+Migration SQL differs from `sync()` in three ways: PostgreSQL checks are added in one `ADD CONSTRAINT` (no `NOT VALID`), managed indexes are never `CONCURRENTLY`, and there is no live catalog to compare against, so a name collision surfaces as a database error when the migration runs.
 
-The PostgreSQL path is tested end to end through `prisma migrate deploy` (baseline, removals, concurrent prebuild, shadow-database replay). MySQL and SQLite composed scripts are tested by executing them directly against the database.
+All three dialects are tested end to end through `prisma migrate deploy`: PostgreSQL with a baseline, removals, a concurrent prebuild and a shadow-database replay; MySQL with a baseline and a change; SQLite with a baseline and a table Prisma rebuilds.
 
 ### `dropManaged(conn)`
 
-Drops every object this namespace owns, whether or not it is still declared: PostgreSQL triggers and their functions, then remaining owned functions, indexes, and constraints; MySQL marked triggers, marked indexes, prefixed checks; SQLite prefixed triggers and indexes. Never drops extensions. Useful before a destructive dev `db push`.
+Drops every object this namespace owns, whether or not it is still declared: PostgreSQL indexes and constraints; MySQL marked indexes and prefixed checks; SQLite prefixed indexes. Never drops extensions. Useful before a destructive dev `db push`.
 
 ### `ensureExtensions(conn)` (PostgreSQL)
 
@@ -622,11 +487,10 @@ Builds Prisma's own new indexes `CONCURRENTLY`, outside any transaction, before 
 
 ### Generated names
 
-Every object is named `ixddl_<namespace>_<Table>_<key>`, plus a suffix for immutable objects (`_trg` / `_fn` on PostgreSQL, `_u` / `_d` on MySQL and SQLite; the key is the literal `immutable`).
+Every object is named `ixddl_<namespace>_<Table>_<key>`.
 
 ```
 ixddl_app_Wallet_nonnegativeBalance
-ixddl_app_AuditLog_immutable_trg
 ixddl_app_VeryLongOrganizationMembershipTableName_very_832c8ee7   (truncated + hashed)
 ixddl_app_Audit_Log_check_c9fae41f                                (table "Audit-Log": sanitised + hashed)
 ```
@@ -643,19 +507,18 @@ Where the database can store a comment, the library records ownership and the de
 prisma-ddl:v1:<namespace>:<kind>:<key>:<specDigest>[:<catalogDigest>]
 ```
 
-- `kind` is `check`, `expressionIndex`, `exclusion`, or `immutable`.
+- `kind` is `check`, `expressionIndex`, or `exclusion`.
 - `specDigest`: first 16 hex characters of a SHA-256 over the normalised declaration (dialect, kind, table, key, and every option).
-- `catalogDigest` (PostgreSQL only): MD5 of the definition PostgreSQL reports for the object (`pg_get_constraintdef`, `pg_get_indexdef`, or the trigger definition plus the function's language, `SET` options, and source), computed with `search_path = pg_catalog` so the caller's `search_path` does not matter.
+- `catalogDigest` (PostgreSQL only): MD5 of the definition PostgreSQL reports for the object (`pg_get_constraintdef` or `pg_get_indexdef`), computed with `search_path = pg_catalog` so the caller's `search_path` does not matter.
 
 | Dialect | Where the marker lives | How ownership is decided |
 | --- | --- | --- |
-| PostgreSQL | `COMMENT ON CONSTRAINT` / `INDEX` / `TRIGGER` / `FUNCTION` (5-part marker) | Name has the namespace prefix **and** a marker of the right namespace and kind |
+| PostgreSQL | `COMMENT ON CONSTRAINT` / `INDEX` (5-part marker) | Name has the namespace prefix **and** a marker of the right namespace and kind |
 | MySQL indexes | Index `COMMENT` (4-part) | Prefix + marker |
-| MySQL triggers | `/* marker */` right after `BEGIN` in the body (4-part; key `immutable_update` / `immutable_delete`) | Prefix + marker |
 | MySQL checks | none (MySQL cannot comment a check) | Prefix only |
 | SQLite | none | Prefix only |
 
-A PostgreSQL marker block, as emitted after every constraint (index and trigger blocks follow the same pattern):
+A PostgreSQL marker block, as emitted after every constraint (index blocks follow the same pattern):
 
 ```sql
 DO $ixddl$
@@ -695,16 +558,15 @@ Extensions are not owned objects: they have no marker, are never orphans, and ar
 
 | Code | Meaning | Kinds and dialects that emit it | What `sync()` does |
 | --- | --- | --- | --- |
-| `missing` | Declared object not found. | All kinds; `extension` on PostgreSQL. On PostgreSQL an expression index of that name on a different table also counts as missing. | Creates it (`created`). Extensions: `CREATE EXTENSION IF NOT EXISTS`. A PostgreSQL index name taken on another table throws `unmanagedConflict`. |
-| `specDrift` | Owned object built from a different declaration. | PostgreSQL `check`, `expressionIndex`, `exclusion`, `immutable`; MySQL `expressionIndex` (marker digest or uniqueness differs). | Throws `managedDrift`; with `replaceChanged: true` replaces it (`replaced`). |
-| `catalogDrift` | Object changed outside the library. | PostgreSQL `check`, `expressionIndex`, `exclusion`, `immutable`; MySQL `check` (clause), `expressionIndex` (key parts), `immutable` (body, timing, event); SQLite `expressionIndex`, `immutable` (stored SQL). | Throws `managedDrift`; with `replaceChanged: true` replaces it (`replaced`). |
+| `missing` | Declared object not found. | All kinds; `extension` on PostgreSQL. | Creates it (`created`). Extensions: `CREATE EXTENSION IF NOT EXISTS`. |
+| `specDrift` | Owned object built from a different declaration. | PostgreSQL `check`, `expressionIndex`, `exclusion`; MySQL `expressionIndex` (marker digest or uniqueness differs). | Throws `managedDrift`; with `replaceChanged: true` replaces it (`replaced`). |
+| `catalogDrift` | Object changed outside the library. | PostgreSQL `check`, `expressionIndex`, `exclusion`; MySQL `check` (clause), `expressionIndex` (key parts); SQLite `expressionIndex` (stored SQL). | Throws `managedDrift`; with `replaceChanged: true` replaces it (`replaced`). |
 | `unvalidated` | Check exists as `NOT VALID`. | PostgreSQL `check`. | If otherwise unchanged: `VALIDATE CONSTRAINT` + re-stamp (`repaired`). Fails with the database error if rows still violate it. |
 | `notEnforced` | Check is `NOT ENFORCED`. | MySQL `check`. | If the clause matches: drop + re-add (`repaired`). |
 | `invalidIndex` | Index is `INVALID` (`indisvalid = false`), usually after an interrupted `CONCURRENTLY` build. | PostgreSQL `expressionIndex`. | Drops and rebuilds it (`repaired`), even without `replaceChanged`. |
-| `plainColumnIndex` | Index of the generated name has no expression key. | `expressionIndex`, all dialects. | Throws `DdlError('plainColumnIndex')`. |
-| `disabledTrigger` | Immutable trigger is disabled (`tgenabled` is not `O` or `A`). | PostgreSQL `immutable`. | If otherwise unchanged: reinstalls the trigger (`repaired`). |
-| `unmanagedConflict` | Name taken by an object the library does not own. | PostgreSQL `check`, `expressionIndex`, `exclusion`, `immutable` (trigger or its function); MySQL `expressionIndex`, `immutable`; SQLite `expressionIndex`, `immutable` (object on another table). | Throws `DdlError('unmanagedConflict')`. Rename the key or remove the other object. |
-| `orphan` | Owned object no longer declared. | PostgreSQL `check`, `exclusion`, `expressionIndex`, `immutable` (trigger or function); MySQL `check`, `expressionIndex`, `immutable`; SQLite `expressionIndex`, `immutable`. | Nothing by default; dropped with `prune: true` (`pruned`). |
+| `plainColumnIndex` | Owned index has no expression key. | `expressionIndex`, all dialects. | PostgreSQL: `managedDrift`, or `replaced` with `replaceChanged: true`. MySQL and SQLite: throws `DdlError('plainColumnIndex')`. |
+| `unmanagedConflict` | Name taken by an object the library does not own, or an index of that name is on another table. | PostgreSQL `check`, `expressionIndex`, `exclusion`; MySQL `expressionIndex`; SQLite `expressionIndex` (on another table). | Throws `DdlError('unmanagedConflict')`. Rename the key or remove the other object. |
+| `orphan` | Owned object no longer declared. | PostgreSQL `check`, `exclusion`, `expressionIndex`; MySQL `check`, `expressionIndex`; SQLite `expressionIndex`. | Nothing by default; dropped with `prune: true` (`pruned`). |
 
 ---
 
@@ -714,10 +576,10 @@ Every error the library raises itself is a `DdlError` with a `code` (`DdlErrorCo
 
 | Code | Thrown when | How to fix |
 | --- | --- | --- |
-| `invalidDefinition` | The spec is malformed: bad namespace; empty or NUL-containing SQL; object key not matching `^[A-Za-z_][A-Za-z0-9_$]*$`; unknown index or exclusion `method`; `unique` with a non-`btree` PostgreSQL method; empty `elements` or `operations`; unknown operation; `allowTruncate` combined with `'truncate'`; invalid setting name; duplicate generated names; namespace too long for the identifier limit. Also: `previous` handle from another dialect, namespace, or schema; MySQL connection with no `DATABASE()` and no `schema`; MySQL index marker over 1024 bytes; non-string Prisma SQL; bad `configureDdl` input or an async `withDdlConfig` callback. | Correct the spec or the call. The message names the offending path (`tables.User.expressionIndexes.emailLower…`). |
-| `unsupportedDialectFeature` | A key or option the dialect does not support, including typos: `extensions` / `exclusionConstraints` outside PostgreSQL, `checkConstraints` on SQLite, `where` on MySQL indexes, `concurrentIndexes` passed to MySQL or SQLite `sync()`, an object `immutable` on SQLite, unknown `composeMigrationSql` options. Also an unparseable MySQL version, MySQL below 8.0.16 with checks or below 8.0.13 with expression indexes, MariaDB below 10.2.1 with checks, MariaDB with expression indexes. | Remove the option, fix the typo, or upgrade the server. |
-| `plainColumnIndex` | An expression index turned out to be a plain-column index (the library drops it again), or an existing index of the generated name has no expression key. | Declare plain-column indexes in `schema.prisma`. |
-| `unmanagedConflict` | An object of the generated name exists but is not owned by this namespace, is on another table, or (PostgreSQL) an immutable trigger's function name is taken. `prebuildConcurrentPrismaIndexes` also throws it for an existing index or relation that conflicts with a pending index. | Rename the object key, or drop or rename the other object. The library never takes over objects it did not create. |
+| `invalidDefinition` | The spec is malformed: an unknown key; bad namespace; empty or NUL-containing SQL; object key not matching `^[A-Za-z_][A-Za-z0-9_$]*$`; unknown index or exclusion `method`; `unique` with a non-`btree` PostgreSQL method; empty `elements`; duplicate generated names; namespace too long for the identifier limit; MySQL index comment over 1024 bytes. Also: an unknown `sync()` or `composeMigrationSql()` option; a previous definition with another namespace or schema; MySQL connection with no `DATABASE()` and no `schema`; non-string Prisma SQL; a `prismaDdl` engine setting that is not a boolean. | Correct the spec or the call. The message names the offending path (`tables.User.expressionIndexes.emailLower…`). |
+| `unsupportedDialectFeature` | A key or option only another dialect supports: `extensions` / `exclusionConstraints` outside PostgreSQL, `checkConstraints` on SQLite, `where` on MySQL indexes, `concurrentIndexes` passed to MySQL or SQLite `sync()`. Also an unparseable MySQL version, MySQL below 8.0.16 with checks or below 8.0.13 with expression indexes, MariaDB below 10.2.1 with checks, MariaDB with expression indexes. | Remove the option, or upgrade the server. |
+| `plainColumnIndex` | An expression index turned out to be a plain-column index (the library drops it again), or on MySQL and SQLite an existing owned index has no expression key. | Declare plain-column indexes in `schema.prisma`. |
+| `unmanagedConflict` | An object of the generated name exists but is not owned by this namespace, or is on another table. `prebuildConcurrentPrismaIndexes` also throws it for an existing index or relation that conflicts with a pending index. | Rename the object key, or drop or rename the other object. The library never takes over objects it did not create. |
 | `managedDrift` | `sync()` found an owned object whose declaration changed or that was edited out of band, and `replaceChanged` is `false`. | Run `sync({ replaceChanged: true })` if the change is intended, or restore the spec. |
 | `verificationFailed` | `verifyOrThrow()` found at least one diagnostic. | Read the listed codes ([Appendix D](#appendix-d-diagnostic-codes)); most are fixed by `sync()`, some need `replaceChanged` or `prune`. |
 
@@ -734,7 +596,7 @@ type SqlConnection = {
 };
 ```
 
-`query` must return row objects keyed by column alias. The library sends one statement per call (a PostgreSQL `DO` block or a MySQL `CREATE TRIGGER … BEGIN … END` is one statement). For PostgreSQL `CONCURRENTLY` builds, the connection must not be inside a transaction. The adapters below are the ones the test suite uses.
+`query` must return row objects keyed by column alias. The library sends one statement per call (a PostgreSQL `DO` block is one statement). For PostgreSQL `CONCURRENTLY` builds, the connection must not be inside a transaction. The adapters below are the ones the test suite uses.
 
 **PostgreSQL (`pg`)**
 
@@ -795,10 +657,10 @@ export const conn: SqlConnection = {
 
 | Entry point | Values | Notable types |
 | --- | --- | --- |
-| `@inixiative/prisma-ddl/postgresql` | `defineDdl`, `DdlError`, `prepareConcurrentMigrationSql`, engine settings (`configureDdl`, `ddlConfig`, `withDdlConfig`, `resetDdlConfig`) | `PostgresDdlInput`, `PostgresTableDdl`, `PostgresExpressionIndex`, `PostgresExclusionConstraint`, `PostgresImmutablePolicy`, `PostgresImmutableException`, `PostgresImmutableOperation`, `PostgresIndexMethod`, `PostgresSyncOptions`, `PostgresComposeMigrationOptions`, `PostgresDdlHandle`, `PrebuildConcurrentResult`, `PostgresExecutionConfig` |
-| `@inixiative/prisma-ddl/mysql` | `defineDdl`, `DdlError` | `MysqlDdlInput`, `MysqlTableDdl`, `MysqlExpressionIndex`, `MysqlImmutablePolicy`, `MysqlImmutableException`, `MysqlImmutableOperation`, `MysqlDdlHandle` |
+| `@inixiative/prisma-ddl/postgresql` | `defineDdl`, `DdlError`, `prepareConcurrentMigrationSql` | `PostgresDdlInput`, `PostgresTableDdl`, `PostgresExpressionIndex`, `PostgresExclusionConstraint`, `PostgresIndexMethod`, `PostgresSyncOptions`, `PostgresComposeMigrationOptions`, `PostgresDdlHandle`, `PrebuildConcurrentResult`, `PrismaDdlEngineGlobals` |
+| `@inixiative/prisma-ddl/mysql` | `defineDdl`, `DdlError` | `MysqlDdlInput`, `MysqlTableDdl`, `MysqlExpressionIndex`, `MysqlDdlHandle` |
 | `@inixiative/prisma-ddl/sqlite` | `defineDdl`, `DdlError` | `SqliteDdlInput`, `SqliteTableDdl`, `SqliteExpressionIndex`, `SqliteDdlHandle` |
-| `@inixiative/prisma-ddl` | `definePostgresDdl`, `defineMysqlDdl`, `defineSqliteDdl`, `DdlError`, `prepareConcurrentMigrationSql`, engine settings | All of the above |
+| `@inixiative/prisma-ddl` | `definePostgresDdl`, `defineMysqlDdl`, `defineSqliteDdl`, `DdlError`, `prepareConcurrentMigrationSql` | All of the above |
 
 Every subpath also exports the shared types `DdlErrorCode`, `DdlDiagnostic`, `DdlDiagnosticCode`, `DdlObjectKind`, `VerifyResult`, `SyncOptions`, `SyncResult`, `MigrationSqlParts`, and `SqlConnection` (the root adds `DdlDialect`).
 

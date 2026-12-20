@@ -1,22 +1,17 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { engineGlobals } from '@inixiative/globals';
 import { Pool } from 'pg';
+import { DdlError, defineDdl, type SqlConnection } from '../src/postgresql/index';
 import {
-  configureDdl,
-  DdlError,
-  defineDdl,
-  resetDdlConfig,
-  type SqlConnection,
-} from '../src/postgresql/index';
+  createPrismaProject,
+  DIFF_AGAINST_DATABASE,
+  DIFF_FROM_EMPTY,
+} from './support/prismaProject';
 
 const ADMIN_URL =
   process.env.TEST_POSTGRES_URL ??
   process.env.DATABASE_URL ??
   'postgresql://postgres:postgres@localhost:5532/postgres';
-
-const PRISMA_BIN = join(import.meta.dir, '../node_modules/.bin/prisma');
 
 const dbUrlFor = (baseUrl: string, dbName: string): string => {
   const url = new URL(baseUrl);
@@ -33,25 +28,6 @@ const createPostgresConnection = (pool: Pool): SqlConnection => ({
     await pool.query(sql);
   },
 });
-
-const runPrisma = (cwd: string, args: string[], dbUrl: string, shadowUrl?: string) => {
-  const res = Bun.spawnSync([PRISMA_BIN, ...args], {
-    cwd,
-    env: {
-      ...process.env,
-      TEST_DB_URL: dbUrl,
-      ...(shadowUrl ? { TEST_SHADOW_URL: shadowUrl } : {}),
-      PRISMA_USER_CONSENT_FOR_DANGEROUS_AI_ACTION: 'disposable prisma-ddl test database',
-    },
-    stdout: 'pipe',
-    stderr: 'pipe',
-  });
-  return {
-    code: res.exitCode,
-    out: res.stdout.toString().trim(),
-    err: res.stderr.toString().trim(),
-  };
-};
 
 const SCHEMA_V1 = `
 datasource db {
@@ -84,16 +60,6 @@ model AuditLog {
 }
 `;
 
-const PRISMA_CONFIG_TS = `
-export default {
-  schema: './schema.prisma',
-  datasource: {
-    url: process.env.TEST_DB_URL,
-    ...(process.env.TEST_SHADOW_URL ? { shadowDatabaseUrl: process.env.TEST_SHADOW_URL } : {}),
-  },
-};
-`;
-
 describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
   const suffix = Date.now().toString(36);
   const pushDbName = `prisma_ddl_push_${suffix}`;
@@ -105,7 +71,7 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
   let pushPool: Pool;
   let baselinePool: Pool;
   let migPool: Pool;
-  let workDir: string;
+  let pushProject: ReturnType<typeof createPrismaProject>;
 
   beforeAll(async () => {
     adminPool = new Pool({ connectionString: ADMIN_URL, max: 2 });
@@ -116,13 +82,11 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
     baselinePool = new Pool({ connectionString: dbUrlFor(ADMIN_URL, baselineDbName), max: 4 });
     migPool = new Pool({ connectionString: dbUrlFor(ADMIN_URL, migDbName), max: 4 });
 
-    workDir = mkdtempSync(join(tmpdir(), 'prisma-ddl-pg-'));
-    writeFileSync(join(workDir, 'schema.prisma'), SCHEMA_V1);
-    writeFileSync(join(workDir, 'prisma.config.ts'), PRISMA_CONFIG_TS);
+    pushProject = createPrismaProject(SCHEMA_V1);
   }, 30_000);
 
   afterAll(async () => {
-    resetDdlConfig();
+    engineGlobals.reset();
     await pushPool?.end();
     await baselinePool?.end();
     await migPool?.end();
@@ -132,10 +96,10 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
       }
       await adminPool.end();
     }
-    if (workDir) rmSync(workDir, { recursive: true, force: true });
+    pushProject?.remove();
   });
 
-  test('full db push lifecycle: extensions, staged checks, expressionIndexes, exclusions, guarded immutable, LANGUAGE internal trigger coexistence, search_path immunity, real catalogDrift, NOT VALID recovery, and zero Prisma drift', async () => {
+  test('full db push lifecycle: extensions, staged checks, expressionIndexes, exclusions, search_path immunity, real catalogDrift, NOT VALID recovery, and zero Prisma drift', async () => {
     const conn = createPostgresConnection(pushPool);
     const pushUrl = dbUrlFor(ADMIN_URL, pushDbName);
 
@@ -169,31 +133,17 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
             },
           },
         },
-        AuditLog: {
-          immutable: {
-            allowTruncate: true,
-            allowWhenSetting: {
-              setting: 'app.allowAuditPurge',
-              operations: ['delete'],
-            },
-          },
-        },
       },
     });
 
     // 1. Pre-step: install extensions so Prisma can create native gin_trgm_ops + Brin indexes
     await v1.ensureExtensions(conn);
-    const pushRes = runPrisma(workDir, ['db', 'push'], pushUrl);
+    const pushRes = pushProject.prisma(['db', 'push'], pushUrl);
     expect(pushRes.code).toBe(0);
-
-    // Install an unrelated LANGUAGE internal trigger in the same schema to prove catalog inspection never crashes on internal triggers
-    await conn.execute(
-      `CREATE TRIGGER "unrelated_internal_trg" BEFORE UPDATE ON "public"."User" FOR EACH ROW EXECUTE FUNCTION suppress_redundant_updates_trigger()`,
-    );
 
     // 2. Sync managed DDL with concurrentIndexes + stagedCheckValidation
     const sync1 = await v1.sync(conn, { concurrentIndexes: true, stagedCheckValidation: true });
-    expect(sync1.created).toHaveLength(6);
+    expect(sync1.created).toHaveLength(5);
     expect(sync1.replaced).toEqual([]);
     await v1.verifyOrThrow(conn);
 
@@ -224,25 +174,14 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
     // 3. Repeated sync is a pure no-op
     const sync2 = await v1.sync(conn, { concurrentIndexes: true });
     expect(sync2.created).toEqual([]);
-    expect(sync2.unchanged).toHaveLength(6);
+    expect(sync2.unchanged).toHaveLength(5);
 
     // 4. Prisma migrate diff --exit-code reports ZERO drift!
-    const diffRes = runPrisma(
-      workDir,
-      [
-        'migrate',
-        'diff',
-        '--from-config-datasource',
-        '--to-schema',
-        './schema.prisma',
-        '--exit-code',
-      ],
-      pushUrl,
-    );
+    const diffRes = pushProject.prisma([...DIFF_AGAINST_DATABASE, '--exit-code'], pushUrl);
     expect(diffRes.code).toBe(0);
 
     // 5. Repeat prisma db push preserves every managed object
-    const pushAgain = runPrisma(workDir, ['db', 'push'], pushUrl);
+    const pushAgain = pushProject.prisma(['db', 'push'], pushUrl);
     expect(pushAgain.code).toBe(0);
     await v1.verifyOrThrow(conn);
 
@@ -273,80 +212,6 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
       ),
     ).rejects.toThrow(/conflicting key value violates exclusion constraint/);
 
-    // 7. Guarded immutable trigger
-    await conn.execute(`INSERT INTO "AuditLog" ("id", "action") VALUES ('a1', 'signup')`);
-    await expect(
-      conn.execute(`UPDATE "AuditLog" SET "action" = 'tampered' WHERE "id" = 'a1'`),
-    ).rejects.toThrow(/immutable/);
-    await expect(conn.execute(`DELETE FROM "AuditLog" WHERE "id" = 'a1'`)).rejects.toThrow(
-      /immutable/,
-    );
-
-    const client = await pushPool.connect();
-    try {
-      await client.query('BEGIN');
-      await client.query(`SET LOCAL app.allowAuditPurge = 'on'`);
-      await expect(
-        client.query(`UPDATE "AuditLog" SET "action" = 'tampered' WHERE "id" = 'a1'`),
-      ).rejects.toThrow(/immutable/);
-      await client.query('ROLLBACK');
-
-      await client.query('BEGIN');
-      await client.query(`SET LOCAL app.allowAuditPurge = 'on'`);
-      await client.query(`DELETE FROM "AuditLog" WHERE "id" = 'a1'`);
-      await client.query('COMMIT');
-    } finally {
-      client.release();
-    }
-    await conn.execute(`INSERT INTO "AuditLog" ("id", "action") VALUES ('a2', 'login')`);
-    await conn.execute(`TRUNCATE TABLE "AuditLog"`);
-
-    // 8. Disabling trigger is caught as disabledTrigger; out-of-band WHEN (false) trigger edit is caught as catalogDrift!
-    await conn.execute(
-      `ALTER TABLE "public"."AuditLog" DISABLE TRIGGER "ixddl_tmpl_AuditLog_immutable_trg"`,
-    );
-    const disabledCheck = await v1.verify(conn);
-    expect(disabledCheck.ok).toBe(false);
-    expect(disabledCheck.diagnostics.map((d) => d.code)).toContain('disabledTrigger');
-    await conn.execute(
-      `ALTER TABLE "public"."AuditLog" ENABLE TRIGGER "ixddl_tmpl_AuditLog_immutable_trg"`,
-    );
-    await v1.verifyOrThrow(conn);
-
-    // Out-of-band CREATE OR REPLACE TRIGGER ... WHEN (false) preserves comment in PG — must be caught as catalogDrift!
-    await conn.execute(
-      `CREATE OR REPLACE TRIGGER "ixddl_tmpl_AuditLog_immutable_trg" BEFORE UPDATE OR DELETE ON "public"."AuditLog" FOR EACH STATEMENT WHEN (false) EXECUTE FUNCTION "public"."ixddl_tmpl_AuditLog_immutable_fn"()`,
-    );
-    const whenFalseDrift = await v1.verify(conn);
-    expect(whenFalseDrift.ok).toBe(false);
-    expect(whenFalseDrift.diagnostics.map((d) => d.code)).toEqual(['catalogDrift']);
-    await v1.sync(conn, { replaceChanged: true });
-    await v1.verifyOrThrow(conn);
-
-    // Out-of-band ALTER FUNCTION ... SET app.allowAuditPurge = 'on' (pg_proc.proconfig bypass) must be caught as catalogDrift!
-    await conn.execute(
-      `ALTER FUNCTION "public"."ixddl_tmpl_AuditLog_immutable_fn"() SET app.allowAuditPurge = 'on'`,
-    );
-    const proconfigDrift = await v1.verify(conn);
-    expect(proconfigDrift.ok).toBe(false);
-    expect(proconfigDrift.diagnostics.map((d) => d.code)).toEqual(['catalogDrift']);
-    await v1.sync(conn, { replaceChanged: true });
-    await v1.verifyOrThrow(conn);
-
-    // Unmanaged function collision must NEVER be overwritten by sync() OR generated migrations!
-    await conn.execute(
-      `CREATE FUNCTION "public"."ixddl_fnclash_Invoice_immutable_fn"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$`,
-    );
-    const fnClashDdl = defineDdl({
-      namespace: 'fnclash',
-      tables: { Invoice: { immutable: true } },
-    });
-    await expect(fnClashDdl.sync(conn)).rejects.toThrow(/without prisma-ddl ownership/);
-    await expect(conn.execute(fnClashDdl.composeMigrationSql(null, ''))).rejects.toThrow(
-      /without prisma-ddl ownership/,
-    );
-    await conn.execute(`DROP FUNCTION "public"."ixddl_fnclash_Invoice_immutable_fn"()`);
-
     // 9. Staged NOT VALID failure recovery: marker is stamped before VALIDATE so subsequent sync() repairs cleanly
     const stagedDdl = defineDdl({
       namespace: 'staged',
@@ -368,53 +233,32 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
     await stagedDdl.verifyOrThrow(conn);
     await stagedDdl.dropManaged(conn);
 
-    // 10. Strict immutable: true drift throws DdlError('managedDrift') until replaceChanged: true
-    const vStrict = defineDdl({
+    // 10. A changed declaration is refused until replaceChanged: true
+    const changed = defineDdl({
       namespace: 'tmpl',
       extensions: ['pg_trgm', 'btree_gist'],
       tables: {
-        User: {
-          expressionIndexes: {
-            email_lower: {
-              expression: 'lower("email")',
-              unique: true,
-              where: '"deletedAt" IS NULL',
-            },
-            name_trgm_lower: {
-              method: 'gin',
-              expression: 'lower("name")',
-              operatorClass: 'gin_trgm_ops',
-            },
-          },
-        },
+        ...v1.definition.tables,
         Invoice: {
+          ...v1.definition.tables?.Invoice,
           checkConstraints: {
-            nonnegative_amount: '"amount" >= 0',
+            nonnegative_amount: '"amount" >= 10',
             valid_period: '"endsAt" > "startsAt"',
           },
-          exclusionConstraints: {
-            no_room_overlap: {
-              method: 'gist',
-              elements: ['"roomId" WITH =', 'tsrange("startsAt", "endsAt") WITH &&'],
-            },
-          },
         },
-        AuditLog: { immutable: true },
       },
     });
-    const strictDrift = await vStrict.verify(conn);
-    expect(strictDrift.ok).toBe(false);
-    expect(strictDrift.diagnostics.map((d) => d.code)).toEqual(['specDrift']);
+    expect((await changed.verify(conn)).diagnostics.map((d) => d.code)).toEqual(['specDrift']);
     try {
-      await vStrict.sync(conn);
+      await changed.sync(conn);
       expect.unreachable('expected managedDrift');
     } catch (error) {
       expect(error).toBeInstanceOf(DdlError);
       expect((error as DdlError).code).toBe('managedDrift');
     }
-    const replaced = await vStrict.sync(conn, { replaceChanged: true });
-    expect(replaced.replaced).toEqual(['ixddl_tmpl_AuditLog_immutable_trg']);
-    await expect(conn.execute(`TRUNCATE TABLE "AuditLog"`)).rejects.toThrow(/immutable/);
+    const replaced = await changed.sync(conn, { replaceChanged: true });
+    expect(replaced.replaced).toEqual(['ixddl_tmpl_Invoice_nonnegative_amount']);
+    await v1.sync(conn, { replaceChanged: true });
 
     // 11. Disguised plain-column expression index is rejected via pg_index.indexprs IS NULL
     const badPlain = defineDdl({
@@ -439,6 +283,37 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
     });
     await expect(conflictSpec.sync(conn)).rejects.toThrow(/without prisma-ddl ownership/);
 
+    // verify() and sync() agree on an index that has our name but not our marker, or sits on another table
+    const userEmail = defineDdl({
+      namespace: 'hand',
+      tables: { User: { expressionIndexes: { email: { expression: 'lower("email")' } } } },
+    });
+    for (const column of ['"User" ("email")', '"Invoice" ("roomId")']) {
+      await conn.execute(`CREATE INDEX "ixddl_hand_User_email" ON "public".${column}`);
+      expect((await userEmail.verify(conn)).diagnostics.map((d) => d.code)).toEqual([
+        'unmanagedConflict',
+      ]);
+      await expect(userEmail.sync(conn)).rejects.toMatchObject({ code: 'unmanagedConflict' });
+      await conn.execute(`DROP INDEX "public"."ixddl_hand_User_email"`);
+    }
+
+    // An interrupted concurrent build leaves an invalid index with no marker, which sync() rebuilds
+    const interrupted = defineDdl({
+      namespace: 'cut',
+      tables: { User: { expressionIndexes: { email: { expression: 'lower("email")' } } } },
+    });
+    await expect(
+      conn.execute(
+        `CREATE UNIQUE INDEX CONCURRENTLY "ixddl_cut_User_email" ON "public"."User" ((lower("email")))`,
+      ),
+    ).rejects.toThrow(/could not create unique index/);
+    expect((await interrupted.verify(conn)).diagnostics.map((d) => d.code)).toEqual([
+      'invalidIndex',
+    ]);
+    expect((await interrupted.sync(conn)).repaired).toEqual(['ixddl_cut_User_email']);
+    await interrupted.verifyOrThrow(conn);
+    await interrupted.dropManaged(conn);
+
     // 13. Real out-of-band catalogDrift test: copy old marker onto tampered check constraint
     const [oldCommentRow] = await conn.query<{ comment: string }>(
       `SELECT obj_description(c.oid, 'pg_constraint') AS comment
@@ -455,7 +330,7 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
     await conn.execute(
       `COMMENT ON CONSTRAINT "ixddl_tmpl_Invoice_nonnegative_amount" ON "public"."Invoice" IS '${oldCommentRow?.comment ?? ''}'`,
     );
-    const verifyCatalogDrift = await vStrict.verify(conn);
+    const verifyCatalogDrift = await v1.verify(conn);
     expect(verifyCatalogDrift.ok).toBe(false);
     expect(verifyCatalogDrift.diagnostics.map((d) => d.code)).toEqual(['catalogDrift']);
 
@@ -469,7 +344,7 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
     expect(orphanRes.ok).toBe(false);
     expect(orphanRes.diagnostics.every((d) => d.code === 'orphan')).toBe(true);
     const pruned = await emptySpec.sync(conn, { prune: true });
-    expect(pruned.pruned.length).toBeGreaterThanOrEqual(6);
+    expect(pruned.pruned.length).toBe(5);
     await emptySpec.verifyOrThrow(conn);
     const exts = await conn.query<{ extname: string }>(
       `SELECT extname FROM pg_extension WHERE extname IN ('pg_trgm', 'btree_gist')`,
@@ -478,10 +353,8 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
   });
 
   test('composeMigrationSql replays baseline & removals via real prisma migrate deploy with 0 Prisma drift', async () => {
-    const baseDir = mkdtempSync(join(tmpdir(), 'prisma-ddl-base-'));
+    const project = createPrismaProject(SCHEMA_V1);
     try {
-      writeFileSync(join(baseDir, 'schema.prisma'), SCHEMA_V1);
-      writeFileSync(join(baseDir, 'prisma.config.ts'), PRISMA_CONFIG_TS);
       const baseUrl = dbUrlFor(ADMIN_URL, baselineDbName);
 
       const ddlV1 = defineDdl({
@@ -505,30 +378,22 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
               },
             },
           },
-          AuditLog: { immutable: true },
         },
       });
 
-      const diffRes = runPrisma(
-        baseDir,
-        ['migrate', 'diff', '--from-empty', '--to-schema', './schema.prisma', '--script'],
-        baseUrl,
-      );
+      const diffRes = project.prisma(DIFF_FROM_EMPTY, baseUrl);
       expect(diffRes.code).toBe(0);
 
       const baselineSql = ddlV1.composeMigrationSql(null, diffRes.out);
-      const mig0Dir = join(baseDir, 'migrations/0_init');
-      mkdirSync(mig0Dir, { recursive: true });
-      writeFileSync(join(baseDir, 'migrations/migration_lock.toml'), 'provider = "postgresql"\n');
-      writeFileSync(join(mig0Dir, 'migration.sql'), baselineSql);
+      project.writeMigration('0_init', baselineSql, 'postgresql');
 
-      const deployRes = runPrisma(baseDir, ['migrate', 'deploy'], baseUrl);
+      const deployRes = project.prisma(['migrate', 'deploy'], baseUrl);
       expect(deployRes.code).toBe(0);
 
       const conn = createPostgresConnection(baselinePool);
       await ddlV1.verifyOrThrow(conn);
 
-      // Now remove Invoice check + AuditLog immutable via incremental migration delta
+      // Now remove the Invoice check, from the definition saved beside the baseline
       const ddlV2 = defineDdl({
         namespace: 'app',
         extensions: ['pg_trgm', 'btree_gist'],
@@ -551,40 +416,22 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
           },
         },
       });
-      const mig1Dir = join(baseDir, 'migrations/1_drop_some');
-      mkdirSync(mig1Dir, { recursive: true });
-      writeFileSync(join(mig1Dir, 'migration.sql'), ddlV2.composeMigrationSql(ddlV1, ''));
-      const deploy2 = runPrisma(baseDir, ['migrate', 'deploy'], baseUrl);
+      const saved = JSON.parse(JSON.stringify(ddlV1.definition));
+      project.writeMigration('1_drop_some', ddlV2.composeMigrationSql(saved), 'postgresql');
+      const deploy2 = project.prisma(['migrate', 'deploy'], baseUrl);
       expect(deploy2.code).toBe(0);
       await ddlV2.verifyOrThrow(conn);
 
       // Prisma migrate diff reports 0 drift!
-      const verifyDrift = runPrisma(
-        baseDir,
-        [
-          'migrate',
-          'diff',
-          '--from-config-datasource',
-          '--to-schema',
-          './schema.prisma',
-          '--exit-code',
-        ],
-        baseUrl,
-      );
+      const verifyDrift = project.prisma([...DIFF_AGAINST_DATABASE, '--exit-code'], baseUrl);
       expect(verifyDrift.code).toBe(0);
     } finally {
-      rmSync(baseDir, { recursive: true, force: true });
+      project.remove();
     }
   });
 
   test('concurrentIndexes mode handles mixed migrations, skips managed & altered-table indexes, rejects incompatible existing index, and replays on shadow DB', async () => {
-    const migDir = mkdtempSync(join(tmpdir(), 'prisma-ddl-mig-'));
-    try {
-      const migUrl = dbUrlFor(ADMIN_URL, migDbName);
-      const shadowUrl = dbUrlFor(ADMIN_URL, shadowDbName);
-      const conn = createPostgresConnection(migPool);
-
-      const schemaInitial = `
+    const schemaInitial = `
         datasource db {
           provider = "postgresql"
         }
@@ -593,6 +440,12 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
           valueKey String
         }
       `;
+    const project = createPrismaProject(schemaInitial);
+    try {
+      const migUrl = dbUrlFor(ADMIN_URL, migDbName);
+      const shadowUrl = dbUrlFor(ADMIN_URL, shadowDbName);
+      const conn = createPostgresConnection(migPool);
+
       const schemaWithTrgm = `
         datasource db {
           provider = "postgresql"
@@ -604,13 +457,10 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
         }
       `;
 
-      writeFileSync(join(migDir, 'schema.prisma'), schemaInitial);
-      writeFileSync(join(migDir, 'prisma.config.ts'), PRISMA_CONFIG_TS);
-
-      const initRes = runPrisma(migDir, ['migrate', 'dev', '--name', 'init'], migUrl, shadowUrl);
+      const initRes = project.prisma(['migrate', 'dev', '--name', 'init'], migUrl, shadowUrl);
       expect(initRes.code).toBe(0);
 
-      writeFileSync(join(migDir, 'schema.prisma'), schemaWithTrgm);
+      project.writeSchema(schemaWithTrgm);
       const ddlV1 = defineDdl({ namespace: 'app', extensions: [], tables: {} });
       const ddlV2 = defineDdl({
         namespace: 'app',
@@ -625,22 +475,11 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
         },
       });
 
-      const diffV2 = runPrisma(
-        migDir,
-        [
-          'migrate',
-          'diff',
-          '--from-config-datasource',
-          '--to-schema',
-          './schema.prisma',
-          '--script',
-        ],
-        migUrl,
-      );
+      const diffV2 = project.prisma([...DIFF_AGAINST_DATABASE, '--script'], migUrl);
       expect(diffV2.code).toBe(0);
 
-      configureDdl({ concurrentIndexes: true });
-      const mig2Sql = ddlV2.composeMigrationSql(ddlV1, diffV2.out);
+      engineGlobals.set('prismaDdl.concurrentIndexes', true);
+      const mig2Sql = ddlV2.composeMigrationSql(ddlV1.definition, diffV2.out);
       expect(mig2Sql).toContain('CREATE EXTENSION IF NOT EXISTS "pg_trgm";');
       expect(mig2Sql).toContain('CREATE INDEX IF NOT EXISTS "Contact_valueKey_trgm_idx"');
       expect(mig2Sql).toContain('CREATE UNIQUE INDEX "ixddl_app_Contact_value_lower"');
@@ -675,9 +514,7 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
       expect(cumRes.skipped).toEqual(['Contact_extra_idx']);
 
       // Write migration 2 into migrations/ (timestamp guaranteed to sort after init)
-      const mig2Dir = join(migDir, 'migrations/99991231235959_add_trgm');
-      mkdirSync(mig2Dir, { recursive: true });
-      writeFileSync(join(mig2Dir, 'migration.sql'), mig2Sql);
+      project.writeMigration('99991231235959_add_trgm', mig2Sql, 'postgresql');
 
       // Pre-build Prisma-native index CONCURRENTLY (managed ixddl_ index is skipped because not IF NOT EXISTS + ixddl_ prefix)
       const prebuilt = await ddlV2.prebuildConcurrentPrismaIndexes(conn, [mig2Sql]);
@@ -685,16 +522,16 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
       expect(prebuilt.skipped).toContain('ixddl_app_Contact_value_lower');
 
       // prisma migrate deploy succeeds cleanly & passes verify()
-      const deployRes = runPrisma(migDir, ['migrate', 'deploy'], migUrl);
+      const deployRes = project.prisma(['migrate', 'deploy'], migUrl);
       expect(deployRes.code).toBe(0);
       await ddlV2.verifyOrThrow(conn);
 
       // Full history replays cleanly on a completely empty shadow DB!
-      const shadowDeploy = runPrisma(migDir, ['migrate', 'deploy'], shadowUrl);
+      const shadowDeploy = project.prisma(['migrate', 'deploy'], shadowUrl);
       expect(shadowDeploy.code).toBe(0);
     } finally {
-      resetDdlConfig();
-      rmSync(migDir, { recursive: true, force: true });
+      engineGlobals.reset();
+      project.remove();
     }
   });
 });

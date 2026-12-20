@@ -1,6 +1,6 @@
 import { DdlError } from '../errors';
 import { assertNoUnknownKeys, managedPrefix } from '../naming';
-import { asciiLower, BASE_SYNC_OPTION_KEYS } from '../reconcile';
+import { asciiLower, BASE_SYNC_OPTION_KEYS, POSTGRES_ONLY_SYNC_OPTION_KEYS } from '../reconcile';
 import { normalizeSqlOutsideQuotes } from '../sqlLex';
 import type {
   DdlDiagnostic,
@@ -12,12 +12,7 @@ import type {
 } from '../types';
 import { fetchSqliteCatalog, fetchSqliteIndexHasExpressions } from './inspect';
 import type { NormalizedSqliteExpressionIndex, NormalizedSqliteSpec } from './normalize';
-import {
-  renderSqliteExpressionIndexCreateSql,
-  renderSqliteImmutableTriggerSql,
-  renderSqliteIndexDropSql,
-  renderSqliteTriggerDropSql,
-} from './render';
+import { renderSqliteExpressionIndexCreateSql, renderSqliteIndexDropSql } from './render';
 
 const installSqliteExpressionIndex = async (
   connection: SqlConnection,
@@ -126,9 +121,10 @@ export const syncSqliteDdl = async (
 ): Promise<SyncResult> => {
   assertNoUnknownKeys(
     'sync options',
-    options as Record<string, unknown>,
+    options,
     BASE_SYNC_OPTION_KEYS,
     'sqlite',
+    POSTGRES_ONLY_SYNC_OPTION_KEYS,
   );
   const replaceChanged = options.replaceChanged ?? false;
   const prune = options.prune ?? false;
@@ -143,7 +139,6 @@ export const syncSqliteDdl = async (
   const pruned: string[] = [];
 
   const indexesByName = new Map(catalog.indexes.map((i) => [i.name, i]));
-  const triggersByName = new Map(catalog.triggers.map((t) => [t.name, t]));
 
   for (const idx of spec.expressionIndexes) {
     const existing = indexesByName.get(idx.objectName);
@@ -170,39 +165,12 @@ export const syncSqliteDdl = async (
     });
   }
 
-  for (const imm of spec.immutables) {
-    for (const op of ['update', 'delete'] as const) {
-      const triggerName = op === 'update' ? imm.updateTriggerName : imm.deleteTriggerName;
-      const createSql = renderSqliteImmutableTriggerSql(imm, op);
-      await reconcileSqliteObject({
-        label: 'SQLite trigger',
-        name: triggerName,
-        table: imm.table,
-        expectedSql: createSql,
-        replaceChanged,
-        existing: triggersByName.get(triggerName),
-        onCreate: () => connection.execute(createSql),
-        onDrop: () => connection.execute(renderSqliteTriggerDropSql(triggerName)),
-        buckets,
-      });
-    }
-  }
-
   if (prune) {
     const declaredIndexes = new Set(spec.expressionIndexes.map((i) => i.objectName));
-    const declaredTriggers = new Set(
-      spec.immutables.flatMap((im) => [im.updateTriggerName, im.deleteTriggerName]),
-    );
     for (const idx of catalog.indexes) {
       if (idx.name.startsWith(prefix) && !declaredIndexes.has(idx.name)) {
         await connection.execute(renderSqliteIndexDropSql(idx.name));
         pruned.push(idx.name);
-      }
-    }
-    for (const trg of catalog.triggers) {
-      if (trg.name.startsWith(prefix) && !declaredTriggers.has(trg.name)) {
-        await connection.execute(renderSqliteTriggerDropSql(trg.name));
-        pruned.push(trg.name);
       }
     }
   }
@@ -225,7 +193,6 @@ export const verifySqliteDdl = async (
   const diagnostics: DdlDiagnostic[] = [];
 
   const indexesByName = new Map(catalog.indexes.map((i) => [i.name, i]));
-  const triggersByName = new Map(catalog.triggers.map((t) => [t.name, t]));
 
   for (const idx of spec.expressionIndexes) {
     const row = indexesByName.get(idx.objectName);
@@ -251,25 +218,7 @@ export const verifySqliteDdl = async (
     });
   }
 
-  for (const imm of spec.immutables) {
-    for (const op of ['update', 'delete'] as const) {
-      const triggerName = op === 'update' ? imm.updateTriggerName : imm.deleteTriggerName;
-      verifySqliteObject({
-        diagnostics,
-        label: 'SQLite immutable trigger',
-        kind: 'immutable',
-        name: triggerName,
-        table: imm.table,
-        expectedSql: renderSqliteImmutableTriggerSql(imm, op),
-        row: triggersByName.get(triggerName),
-      });
-    }
-  }
-
   const declaredIndexes = new Set(spec.expressionIndexes.map((i) => i.objectName));
-  const declaredTriggers = new Set(
-    spec.immutables.flatMap((im) => [im.updateTriggerName, im.deleteTriggerName]),
-  );
 
   for (const idx of catalog.indexes) {
     if (idx.name.startsWith(prefix) && !declaredIndexes.has(idx.name)) {
@@ -282,18 +231,6 @@ export const verifySqliteDdl = async (
       });
     }
   }
-  for (const trg of catalog.triggers) {
-    if (trg.name.startsWith(prefix) && !declaredTriggers.has(trg.name)) {
-      diagnostics.push({
-        code: 'orphan',
-        kind: 'immutable',
-        name: trg.name,
-        table: trg.tableName,
-        message: `Owned SQLite immutable trigger '${trg.name}' is no longer declared`,
-      });
-    }
-  }
-
   return { ok: diagnostics.length === 0, diagnostics };
 };
 
@@ -305,11 +242,6 @@ export const dropManagedSqliteDdl = async (
   const catalog = await fetchSqliteCatalog(connection);
   const dropped: string[] = [];
 
-  for (const trg of catalog.triggers) {
-    if (!trg.name.startsWith(prefix)) continue;
-    await connection.execute(renderSqliteTriggerDropSql(trg.name));
-    dropped.push(trg.name);
-  }
   for (const idx of catalog.indexes) {
     if (!idx.name.startsWith(prefix)) continue;
     await connection.execute(renderSqliteIndexDropSql(idx.name));

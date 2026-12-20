@@ -1,7 +1,13 @@
 import { Database } from 'bun:sqlite';
 import { describe, expect, test } from 'bun:test';
+import { join } from 'node:path';
 import { DdlError, defineDdl, type SqlConnection } from '../src/sqlite/index';
 import { splitSqlStatements } from '../src/sqlLex';
+import {
+  createPrismaProject,
+  DIFF_AGAINST_DATABASE,
+  DIFF_FROM_EMPTY,
+} from './support/prismaProject';
 
 const createSqliteConnection = (sqlite: Database): SqlConnection => ({
   query: async <Row extends Record<string, unknown>>(sql: string): Promise<Row[]> =>
@@ -19,15 +25,11 @@ const createBaseSchema = (sqlite: Database) => {
       "tag" TEXT,
       "deletedAt" TEXT
     );
-    CREATE TABLE "AuditLog" (
-      "id" TEXT PRIMARY KEY,
-      "action" TEXT NOT NULL
-    );
   `);
 };
 
 describe('SQLite live integration (bun:sqlite)', () => {
-  test('sync, verify, unique partial expression index, immutable triggers, drift, replace, prune, and dropManaged', async () => {
+  test('sync, verify, unique partial expression index, drift, replace, prune, and dropManaged', async () => {
     const sqlite = new Database(':memory:');
     createBaseSchema(sqlite);
     const conn = createSqliteConnection(sqlite);
@@ -44,9 +46,6 @@ describe('SQLite live integration (bun:sqlite)', () => {
             },
           },
         },
-        AuditLog: {
-          immutable: true,
-        },
       },
     });
 
@@ -57,18 +56,14 @@ describe('SQLite live integration (bun:sqlite)', () => {
     ).rejects.toThrow(/not supported by the 'sqlite' dialect/);
 
     const first = await v1.sync(conn);
-    expect(first.created).toEqual([
-      'ixddl_app_User_email_lower',
-      'ixddl_app_AuditLog_immutable_u',
-      'ixddl_app_AuditLog_immutable_d',
-    ]);
+    expect(first.created).toEqual(['ixddl_app_User_email_lower']);
     await v1.verifyOrThrow(conn);
 
     // Second sync is a complete no-op (even with replaceChanged: true)
     const second = await v1.sync(conn, { replaceChanged: true });
     expect(second.created).toEqual([]);
     expect(second.replaced).toEqual([]);
-    expect(second.unchanged).toHaveLength(3);
+    expect(second.unchanged).toHaveLength(1);
 
     // Unique partial expression index enforces case-insensitive uniqueness on active rows only
     sqlite.exec(
@@ -84,13 +79,6 @@ describe('SQLite live integration (bun:sqlite)', () => {
       `INSERT INTO "User" ("id", "email", "deletedAt") VALUES ('u3', 'alice@example.com', '2026-01-01')`,
     );
 
-    // Immutable triggers block both UPDATE and DELETE
-    sqlite.exec(`INSERT INTO "AuditLog" ("id", "action") VALUES ('a1', 'login')`);
-    expect(() =>
-      sqlite.exec(`UPDATE "AuditLog" SET "action" = 'tampered' WHERE "id" = 'a1'`),
-    ).toThrow(/immutable/);
-    expect(() => sqlite.exec(`DELETE FROM "AuditLog" WHERE "id" = 'a1'`)).toThrow(/immutable/);
-
     // Drift detection returns DdlError('managedDrift') when !replaceChanged
     const v2 = defineDdl({
       namespace: 'app',
@@ -103,9 +91,6 @@ describe('SQLite live integration (bun:sqlite)', () => {
               where: '"deletedAt" IS NULL',
             },
           },
-        },
-        AuditLog: {
-          immutable: true,
         },
       },
     });
@@ -154,9 +139,9 @@ describe('SQLite live integration (bun:sqlite)', () => {
     const v3 = defineDdl({ namespace: 'app', tables: {} });
     const orphanCheck = await v3.verify(conn);
     expect(orphanCheck.ok).toBe(false);
-    expect(orphanCheck.diagnostics.map((d) => d.code)).toEqual(['orphan', 'orphan', 'orphan']);
+    expect(orphanCheck.diagnostics.map((d) => d.code)).toEqual(['orphan']);
     const pruned = await v3.sync(conn, { prune: true });
-    expect(pruned.pruned).toHaveLength(3);
+    expect(pruned.pruned).toHaveLength(1);
     await v3.verifyOrThrow(conn);
 
     sqlite.close();
@@ -198,13 +183,11 @@ describe('SQLite live integration (bun:sqlite)', () => {
             email_lower: { expression: 'lower("email")', unique: true },
           },
         },
-        AuditLog: { immutable: true },
       },
     });
 
     const prismaDiff = `
       CREATE TABLE "User" ("id" TEXT PRIMARY KEY, "email" TEXT NOT NULL);
-      CREATE TABLE "AuditLog" ("id" TEXT PRIMARY KEY, "action" TEXT NOT NULL);
     `;
     const baseline = ddl.composeMigrationSql(null, prismaDiff);
     for (const stmt of splitSqlStatements(baseline)) {
@@ -221,16 +204,64 @@ describe('SQLite live integration (bun:sqlite)', () => {
       ALTER TABLE "new_User" RENAME TO "user";
       PRAGMA defer_foreign_keys=OFF;
     `;
-    const mig2 = ddl.composeMigrationSql(ddl, redefineSql);
+    const mig2 = ddl.composeMigrationSql(ddl.definition, redefineSql);
     for (const stmt of splitSqlStatements(mig2)) {
       await conn.execute(stmt.text);
     }
     await ddl.verifyOrThrow(conn);
     const afterRedefineSync = await ddl.sync(conn);
-    expect(afterRedefineSync.unchanged).toHaveLength(3);
+    expect(afterRedefineSync.unchanged).toHaveLength(1);
 
     const dropped = await ddl.dropManaged(conn);
-    expect(dropped).toHaveLength(3);
+    expect(dropped).toHaveLength(1);
     sqlite.close();
   });
+
+  test('prisma migrate deploy keeps managed indexes when Prisma rebuilds their table', async () => {
+    const schema = (email: string) => `
+      datasource db {
+        provider = "sqlite"
+      }
+      model User {
+        id    String @id
+        email ${email}
+      }
+    `;
+    const project = createPrismaProject(schema('String'));
+    const file = join(project.directory, 'test.db');
+    const url = `file:${file}`;
+    const ddl = defineDdl({
+      namespace: 'app',
+      tables: {
+        User: {
+          expressionIndexes: { email_lower: { expression: 'lower("email")', unique: true } },
+        },
+      },
+    });
+    const verifyFile = async () => {
+      const sqlite = new Database(file);
+      try {
+        await ddl.verifyOrThrow(createSqliteConnection(sqlite));
+      } finally {
+        sqlite.close();
+      }
+    };
+    try {
+      const baseline = project.prisma(DIFF_FROM_EMPTY, url);
+      expect(baseline).toMatchObject({ code: 0 });
+      project.writeMigration('0_init', ddl.composeMigrationSql(null, baseline.out), 'sqlite');
+      expect(project.prisma(['migrate', 'deploy'], url)).toMatchObject({ code: 0 });
+      await verifyFile();
+
+      project.writeSchema(schema('String @default("none")'));
+      const rebuild = project.prisma([...DIFF_AGAINST_DATABASE, '--script'], url);
+      expect(rebuild.out).toContain('RedefineTables');
+      const saved = JSON.parse(JSON.stringify(ddl.definition));
+      project.writeMigration('1_rebuild', ddl.composeMigrationSql(saved, rebuild.out), 'sqlite');
+      expect(project.prisma(['migrate', 'deploy'], url)).toMatchObject({ code: 0 });
+      await verifyFile();
+    } finally {
+      project.remove();
+    }
+  }, 60_000);
 });

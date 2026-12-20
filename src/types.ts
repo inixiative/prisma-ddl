@@ -1,12 +1,6 @@
 export type DdlDialect = 'postgresql' | 'mysql' | 'sqlite';
 
-export const DDL_OBJECT_KINDS = [
-  'extension',
-  'check',
-  'expressionIndex',
-  'exclusion',
-  'immutable',
-] as const;
+export const DDL_OBJECT_KINDS = ['extension', 'check', 'expressionIndex', 'exclusion'] as const;
 
 export type DdlObjectKind = (typeof DDL_OBJECT_KINDS)[number];
 
@@ -20,7 +14,6 @@ export type DdlDiagnosticCode =
   | 'notEnforced'
   | 'invalidIndex'
   | 'plainColumnIndex'
-  | 'disabledTrigger'
   | 'unmanagedConflict'
   | 'orphan';
 
@@ -59,9 +52,9 @@ export type SyncResult = {
 };
 
 export type MigrationSqlParts = {
-  /** SQL that must execute before Prisma's migration SQL (e.g., PostgreSQL extensions). */
+  /** SQL that must execute before Prisma's migration SQL (PostgreSQL extensions, and drops of removed or changed objects). */
   readonly before: string;
-  /** SQL that executes after Prisma's migration SQL (checks, expression indexes, triggers, drops). */
+  /** SQL that executes after Prisma's migration SQL (checks, expression indexes, exclusions). */
   readonly after: string;
 };
 

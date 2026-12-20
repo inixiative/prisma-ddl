@@ -4,24 +4,17 @@ import {
   assertNamespace,
   assertNoUnknownKeys,
   assertOperatorClass,
-  assertSettingName,
   assertSimpleSqlName,
   assertSqlExpression,
   assertUniqueObjectNames,
   managedObjectName,
   specDigest,
 } from '../naming';
-import {
-  type NormalizedCheck,
-  normalizeCheckConstraints,
-  normalizeImmutableOperations,
-} from '../reconcile';
+import { type NormalizedCheck, normalizeCheckConstraints } from '../reconcile';
 import type {
   PostgresDdlInput,
   PostgresExclusionConstraint,
   PostgresExpressionIndex,
-  PostgresImmutableOperation,
-  PostgresImmutablePolicy,
   PostgresIndexMethod,
 } from './types';
 
@@ -51,20 +44,6 @@ export type NormalizedPostgresExclusion = {
   readonly specDigest: string;
 };
 
-export type NormalizedPostgresImmutable = {
-  readonly kind: 'immutable';
-  readonly table: string;
-  readonly key: 'immutable';
-  readonly triggerName: string;
-  readonly functionName: string;
-  readonly allowTruncate: boolean;
-  readonly allowWhenSetting?: {
-    readonly setting: string;
-    readonly operations: readonly PostgresImmutableOperation[];
-  };
-  readonly specDigest: string;
-};
-
 export type NormalizedPostgresSpec = {
   readonly namespace: string;
   readonly schema: string;
@@ -72,7 +51,6 @@ export type NormalizedPostgresSpec = {
   readonly checks: readonly NormalizedCheck[];
   readonly expressionIndexes: readonly NormalizedPostgresExpressionIndex[];
   readonly exclusions: readonly NormalizedPostgresExclusion[];
-  readonly immutables: readonly NormalizedPostgresImmutable[];
 };
 
 const POSTGRES_TOP_KEYS = new Set(['namespace', 'schema', 'extensions', 'tables']);
@@ -80,20 +58,11 @@ const POSTGRES_TABLE_KEYS = new Set([
   'checkConstraints',
   'expressionIndexes',
   'exclusionConstraints',
-  'immutable',
 ]);
 const POSTGRES_INDEX_KEYS = new Set(['expression', 'method', 'unique', 'where', 'operatorClass']);
 const POSTGRES_INDEX_METHODS = new Set<PostgresIndexMethod>(['btree', 'gin', 'gist', 'hash']);
 const POSTGRES_EXCLUSION_KEYS = new Set(['method', 'elements', 'where']);
 const POSTGRES_EXCLUSION_METHODS = new Set<'gist' | 'spgist'>(['gist', 'spgist']);
-const POSTGRES_IMMUTABLE_KEYS = new Set(['allowTruncate', 'allowWhenSetting']);
-const POSTGRES_IMMUTABLE_EXCEPTION_KEYS = new Set(['setting', 'operations']);
-const POSTGRES_IMMUTABLE_OPERATIONS = new Set<PostgresImmutableOperation>([
-  'update',
-  'delete',
-  'truncate',
-]);
-
 const normalizePostgresExpressionIndex = (
   namespace: string,
   table: string,
@@ -103,7 +72,7 @@ const normalizePostgresExpressionIndex = (
   assertSimpleSqlName(`tables.${table}.expressionIndexes key`, key);
   assertNoUnknownKeys(
     `tables.${table}.expressionIndexes.${key}`,
-    idx as Record<string, unknown>,
+    idx,
     POSTGRES_INDEX_KEYS,
     'postgresql',
   );
@@ -170,7 +139,7 @@ const normalizePostgresExclusion = (
   assertSimpleSqlName(`tables.${table}.exclusionConstraints key`, key);
   assertNoUnknownKeys(
     `tables.${table}.exclusionConstraints.${key}`,
-    excl as Record<string, unknown>,
+    excl,
     POSTGRES_EXCLUSION_KEYS,
     'postgresql',
   );
@@ -215,82 +184,8 @@ const normalizePostgresExclusion = (
   };
 };
 
-const normalizePostgresImmutable = (
-  namespace: string,
-  table: string,
-  policy: PostgresImmutablePolicy,
-): NormalizedPostgresImmutable => {
-  let allowTruncate = false;
-  let allowWhenSetting: NormalizedPostgresImmutable['allowWhenSetting'];
-
-  if (policy !== true) {
-    assertNoUnknownKeys(
-      `tables.${table}.immutable`,
-      policy as Record<string, unknown>,
-      POSTGRES_IMMUTABLE_KEYS,
-      'postgresql',
-    );
-    allowTruncate = policy.allowTruncate ?? false;
-    if (policy.allowWhenSetting) {
-      assertNoUnknownKeys(
-        `tables.${table}.immutable.allowWhenSetting`,
-        policy.allowWhenSetting as Record<string, unknown>,
-        POSTGRES_IMMUTABLE_EXCEPTION_KEYS,
-        'postgresql',
-      );
-      const setting = assertSettingName(policy.allowWhenSetting.setting);
-      const operations = normalizeImmutableOperations(
-        `tables.${table}.immutable.allowWhenSetting.operations`,
-        policy.allowWhenSetting.operations,
-        POSTGRES_IMMUTABLE_OPERATIONS,
-      );
-      if (allowTruncate && operations.includes('truncate')) {
-        throw new DdlError(
-          'invalidDefinition',
-          `tables.${table}.immutable: cannot combine allowTruncate: true with allowWhenSetting.operations containing 'truncate'`,
-        );
-      }
-      allowWhenSetting = { setting, operations };
-    }
-  }
-
-  return {
-    kind: 'immutable',
-    table,
-    key: 'immutable',
-    triggerName: managedObjectName(
-      namespace,
-      table,
-      'immutable',
-      POSTGRES_MAX_IDENTIFIER_BYTES,
-      '_trg',
-    ),
-    functionName: managedObjectName(
-      namespace,
-      table,
-      'immutable',
-      POSTGRES_MAX_IDENTIFIER_BYTES,
-      '_fn',
-    ),
-    allowTruncate,
-    allowWhenSetting,
-    specDigest: specDigest([
-      'postgresql',
-      'immutable',
-      table,
-      allowTruncate,
-      allowWhenSetting ?? null,
-    ]),
-  };
-};
-
 export const normalizePostgresInput = (input: PostgresDdlInput): NormalizedPostgresSpec => {
-  assertNoUnknownKeys(
-    'defineDdl',
-    input as Record<string, unknown>,
-    POSTGRES_TOP_KEYS,
-    'postgresql',
-  );
+  assertNoUnknownKeys('defineDdl', input, POSTGRES_TOP_KEYS, 'postgresql');
   const namespace = assertNamespace(input.namespace);
   const schema = assertIdentifier('schema', input.schema ?? 'public');
 
@@ -307,16 +202,10 @@ export const normalizePostgresInput = (input: PostgresDdlInput): NormalizedPostg
   const checks: NormalizedCheck[] = [];
   const expressionIndexes: NormalizedPostgresExpressionIndex[] = [];
   const exclusions: NormalizedPostgresExclusion[] = [];
-  const immutables: NormalizedPostgresImmutable[] = [];
 
   for (const [tableName, tableDef] of Object.entries(input.tables ?? {})) {
     const table = assertIdentifier('table name', tableName);
-    assertNoUnknownKeys(
-      `tables.${table}`,
-      tableDef as Record<string, unknown>,
-      POSTGRES_TABLE_KEYS,
-      'postgresql',
-    );
+    assertNoUnknownKeys(`tables.${table}`, tableDef, POSTGRES_TABLE_KEYS, 'postgresql');
     checks.push(
       ...normalizeCheckConstraints(
         'postgresql',
@@ -331,9 +220,6 @@ export const normalizePostgresInput = (input: PostgresDdlInput): NormalizedPostg
     }
     for (const [key, excl] of Object.entries(tableDef.exclusionConstraints ?? {})) {
       exclusions.push(normalizePostgresExclusion(namespace, table, key, excl));
-    }
-    if (tableDef.immutable !== undefined) {
-      immutables.push(normalizePostgresImmutable(namespace, table, tableDef.immutable));
     }
   }
 
@@ -358,16 +244,6 @@ export const normalizePostgresInput = (input: PostgresDdlInput): NormalizedPostg
       name: idx.objectName,
       label: `expressionIndex '${idx.table}.${idx.key}'`,
     })),
-    ...immutables.map((im) => ({
-      scope: `trigger:${im.table}`,
-      name: im.triggerName,
-      label: `immutable trigger '${im.table}'`,
-    })),
-    ...immutables.map((im) => ({
-      scope: 'function',
-      name: im.functionName,
-      label: `immutable function '${im.table}'`,
-    })),
   ]);
 
   return Object.freeze({
@@ -377,6 +253,5 @@ export const normalizePostgresInput = (input: PostgresDdlInput): NormalizedPostg
     checks,
     expressionIndexes,
     exclusions,
-    immutables,
   });
 };

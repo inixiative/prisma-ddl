@@ -1,17 +1,14 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { engineGlobals } from '@inixiative/globals';
 import {
-  configureDdl,
   DdlError,
-  ddlConfig,
   defineMysqlDdl,
   definePostgresDdl,
   defineSqliteDdl,
   prepareConcurrentMigrationSql,
-  resetDdlConfig,
-  withDdlConfig,
 } from '../src/index';
 import { assertMysqlVersionSupports } from '../src/mysql/inspect';
-import { extractMysqlTriggerMarker, normalizeMysqlClause } from '../src/mysql/render';
+import { normalizeMysqlClause } from '../src/mysql/render';
 import {
   dollarQuoteTag,
   formatMarker,
@@ -31,54 +28,33 @@ import {
 } from '../src/prismaMigrations';
 import { normalizeSqlOutsideQuotes, splitSqlStatements } from '../src/sqlLex';
 
-describe('global execution config', () => {
-  afterEach(() => {
-    resetDdlConfig();
+describe('prismaDdl engine globals', () => {
+  afterEach(() => engineGlobals.reset());
+
+  test('registers its defaults and takes only booleans', () => {
+    expect(engineGlobals.get('prismaDdl.concurrentIndexes')).toBe(false);
+    expect(engineGlobals.get('prismaDdl.stagedCheckValidation')).toBe(true);
+    expect(() =>
+      // @ts-expect-error the setting is a boolean
+      engineGlobals.set('prismaDdl.concurrentIndexes', 'yes'),
+    ).toThrow(DdlError);
   });
 
-  test('defaults, updates via configureDdl, synchronous withDdlConfig (rejects thenables), and validates types', () => {
-    expect(ddlConfig()).toEqual({
-      concurrentIndexes: false,
-      stagedCheckValidation: true,
-    });
-    const updated = configureDdl({ concurrentIndexes: true });
-    expect(updated).toEqual({
-      concurrentIndexes: true,
-      stagedCheckValidation: true,
-    });
-    expect(ddlConfig().concurrentIndexes).toBe(true);
+  test('composeMigrationSql reads concurrentIndexes from a set or a block, and its option wins', () => {
+    const ddl = definePostgresDdl({ namespace: 'app' });
+    const prismaSql =
+      'CREATE INDEX "User_name_trgm_idx" ON "User" USING GIN ("name" gin_trgm_ops);\n';
+    const concurrent = 'CREATE INDEX IF NOT EXISTS "User_name_trgm_idx"';
 
-    const inside = withDdlConfig({ stagedCheckValidation: false }, () => {
-      expect(ddlConfig()).toEqual({
-        concurrentIndexes: true,
-        stagedCheckValidation: false,
-      });
-      return 'done';
+    expect(ddl.composeMigrationSql(null, prismaSql)).not.toContain(concurrent);
+    engineGlobals.with({ 'prismaDdl.concurrentIndexes': true }, () => {
+      expect(ddl.composeMigrationSql(null, prismaSql)).toContain(concurrent);
+      expect(ddl.composeMigrationSql(null, prismaSql, { concurrentIndexes: false })).not.toContain(
+        concurrent,
+      );
     });
-    expect(inside).toBe('done');
-    expect(ddlConfig()).toEqual({
-      concurrentIndexes: true,
-      stagedCheckValidation: true,
-    });
-
-    // Rejects async/thenable callbacks and restores previous config
-    expect(() =>
-      withDdlConfig({ stagedCheckValidation: false }, () => Promise.resolve('nope')),
-    ).toThrow(/synchronous callbacks/);
-    expect(ddlConfig().stagedCheckValidation).toBe(true);
-
-    // Rejects unknown or non-boolean config options
-    expect(() =>
-      // @ts-expect-error invalid value type
-      configureDdl({ concurrentIndexes: 'yes' }),
-    ).toThrow(DdlError);
-    expect(() =>
-      // @ts-expect-error unknown config key
-      configureDdl({ unknownFlag: true }),
-    ).toThrow(DdlError);
-
-    resetDdlConfig();
-    expect(ddlConfig().concurrentIndexes).toBe(false);
+    engineGlobals.set('prismaDdl.concurrentIndexes', true);
+    expect(ddl.composeMigrationSql(null, prismaSql)).toContain(concurrent);
   });
 });
 
@@ -146,20 +122,8 @@ describe('naming, bounds, quoting, and markers', () => {
     expect(parseMarker('prisma-ddl:v1:only:three')).toBeUndefined();
     expect(parseMarker('prisma-ddl:v1:app:bogus:key:0123456789abcdef')).toBeUndefined();
     // Rejects malformed non-hex digests
-    expect(parseMarker('prisma-ddl:v1:app:immutable:x:y')).toBeUndefined();
-    expect(parseMarker('prisma-ddl:v1:app:immutable:x:0123456789abcdef:nothex')).toBeUndefined();
-
-    // MySQL trigger marker extractor ONLY matches leading BEGIN /* ... */ comment, never string data
-    expect(
-      extractMysqlTriggerMarker(
-        `BEGIN SET @note = '/* prisma-ddl:v1:app:immutable:immutableUpdate:0123456789abcdef */'; END`,
-      ),
-    ).toBeUndefined();
-    expect(
-      extractMysqlTriggerMarker(
-        `BEGIN /* prisma-ddl:v1:app:immutable:immutableUpdate:0123456789abcdef */ SIGNAL SQLSTATE '45000'; END`,
-      ),
-    ).toBe('prisma-ddl:v1:app:immutable:immutableUpdate:0123456789abcdef');
+    expect(parseMarker('prisma-ddl:v1:app:check:x:y')).toBeUndefined();
+    expect(parseMarker('prisma-ddl:v1:app:check:x:0123456789abcdef:nothex')).toBeUndefined();
   });
 
   test('normalizeMysqlClause handles MySQL canonicalization without corrupting string literals', () => {
@@ -240,7 +204,7 @@ describe('naming, bounds, quoting, and markers', () => {
 });
 
 describe('define-time validation & cross-dialect feature rejection', () => {
-  test('rejects invalid namespaces, unique on non-btree, contradictory allowTruncate, unknown composeMigrationSql options, and empty expressions', () => {
+  test('rejects invalid namespaces, unique on non-btree, unknown composeMigrationSql options, and empty expressions', () => {
     expect(() => definePostgresDdl({ namespace: 'bad-ns!' })).toThrow(DdlError);
     expect(() => definePostgresDdl({ namespace: 'app_v2' })).toThrow(DdlError);
     expect(() =>
@@ -274,28 +238,12 @@ describe('define-time validation & cross-dialect feature rejection', () => {
         },
       }),
     ).toThrow(/only with method 'btree'/);
-    expect(() =>
-      definePostgresDdl({
-        namespace: 'app',
-        tables: {
-          AuditLog: {
-            immutable: {
-              allowTruncate: true,
-              allowWhenSetting: {
-                setting: 'app.allowPurge',
-                operations: ['truncate'],
-              },
-            },
-          },
-        },
-      }),
-    ).toThrow(/cannot combine allowTruncate/);
 
     const validPg = definePostgresDdl({ namespace: 'app' });
     expect(() =>
       // @ts-expect-error unknown composeMigrationSql option
       validPg.composeMigrationSql(null, '', { stagedCheckValidation: true }),
-    ).toThrow(/not supported by the 'postgresql' dialect/);
+    ).toThrow(/unknown option 'stagedCheckValidation'/);
 
     // Reject exclusion constraint + expression index colliding in PostgreSQL relation namespace
     expect(() =>
@@ -367,18 +315,43 @@ describe('define-time validation & cross-dialect feature rejection', () => {
         },
       }),
     ).toThrow(/not supported by the 'sqlite' dialect/);
+  });
 
+  test('tells a misspelled option from one another dialect has', () => {
+    const codeOf = (define: () => unknown): string => {
+      try {
+        define();
+      } catch (error) {
+        return (error as DdlError).code;
+      }
+      return 'defined';
+    };
+    const index = (options: object) => ({
+      namespace: 'app',
+      tables: { User: { expressionIndexes: { email: options as { expression: string } } } },
+    });
+    const misspelled = index({ expresion: 'lower("email")' });
+    expect(codeOf(() => definePostgresDdl(misspelled))).toBe('invalidDefinition');
+    expect(codeOf(() => defineMysqlDdl(misspelled))).toBe('invalidDefinition');
+    expect(codeOf(() => defineSqliteDdl(misspelled))).toBe('invalidDefinition');
+
+    const gin = index({ expression: 'lower("email")', method: 'gin' });
+    expect(codeOf(() => definePostgresDdl(gin))).toBe('defined');
+    expect(codeOf(() => defineMysqlDdl(gin))).toBe('unsupportedDialectFeature');
+    expect(codeOf(() => defineSqliteDdl(gin))).toBe('unsupportedDialectFeature');
+  });
+
+  test('rejects a MySQL index whose ownership comment is over the limit when it is declared', () => {
     expect(() =>
-      defineSqliteDdl({
+      defineMysqlDdl({
         namespace: 'app',
         tables: {
-          AuditLog: {
-            // @ts-expect-error SQLite only supports immutable: true
-            immutable: { allowTruncate: true },
+          User: {
+            expressionIndexes: { [`k${'x'.repeat(1024)}`]: { expression: 'LOWER(`email`)' } },
           },
         },
       }),
-    ).toThrow(/SQLite only supports immutable: true/);
+    ).toThrow(/exceeds 1024 bytes/);
   });
 
   test('assertMysqlVersionSupports fails closed on unparseable versions and MariaDB < 10.2.1', () => {
@@ -629,7 +602,6 @@ describe('SQL lexing, Prisma migration analysis, concurrent rewriting, and delta
         User: {
           checkConstraints: { nonempty: 'length("name") > 0' },
           expressionIndexes: { email_lower: { expression: 'lower("email")' } },
-          immutable: true,
         },
         Booking: {
           exclusionConstraints: {
@@ -648,7 +620,7 @@ describe('SQL lexing, Prisma migration analysis, concurrent rewriting, and delta
         },
       },
     });
-    const pgComposed = pgV2.composeMigrationSql(pgV1, 'DROP TABLE "User";\n');
+    const pgComposed = pgV2.composeMigrationSql(pgV1.definition, 'DROP TABLE "User";\n');
     // Drops on User MUST appear BEFORE DROP TABLE "User";
     expect(pgComposed.indexOf('DROP CONSTRAINT IF EXISTS "ixddl_app_User_nonempty"')).toBeLessThan(
       pgComposed.indexOf('DROP TABLE "User";'),
@@ -665,12 +637,11 @@ describe('SQL lexing, Prisma migration analysis, concurrent rewriting, and delta
         User: {
           checkConstraints: { nonempty: 'LENGTH(`name`) > 0' },
           expressionIndexes: { email_lower: { expression: 'LOWER(`email`)' } },
-          immutable: true,
         },
       },
     });
     const myV2 = defineMysqlDdl({ namespace: 'app', schema: 'mydb', tables: {} });
-    const myDrop = myV2.composeMigrationSql(myV1, 'DROP TABLE `User`;\n');
+    const myDrop = myV2.composeMigrationSql(myV1.definition, 'DROP TABLE `User`;\n');
     expect(myDrop.indexOf('DROP CHECK `ixddl_app_User_nonempty`')).toBeLessThan(
       myDrop.indexOf('DROP TABLE `User`;'),
     );
@@ -692,13 +663,11 @@ describe('SQL lexing, Prisma migration analysis, concurrent rewriting, and delta
       tables: {
         User: {
           expressionIndexes: { email_lower: { expression: 'lower("email")', unique: true } },
-          immutable: true,
         },
       },
     });
-    const composed = sq.composeMigrationSql(sq, prismaRedefine);
+    const composed = sq.composeMigrationSql(sq.definition, prismaRedefine);
     expect(composed).toContain('CREATE UNIQUE INDEX "ixddl_app_User_email_lower"');
-    expect(composed).toContain('CREATE TRIGGER "ixddl_app_User_immutable_u"');
     expect(composed).not.toContain('DROP INDEX IF EXISTS');
   });
 
@@ -717,26 +686,35 @@ describe('SQL lexing, Prisma migration analysis, concurrent rewriting, and delta
     expect(sql).toContain('DO $ixddl_1$');
   });
 
-  test('composeMigrationSql respects global configureDdl({ concurrentIndexes: true })', () => {
-    const v1 = definePostgresDdl({ namespace: 'app', extensions: [] });
-    const v2 = definePostgresDdl({
-      namespace: 'app',
-      extensions: ['pg_trgm'],
-      tables: {
-        User: { checkConstraints: { nonempty: `length("name") > 0` } },
-      },
-    });
-    const prismaSql =
-      'CREATE INDEX "User_name_trgm_idx" ON "User" USING GIN ("name" gin_trgm_ops);\n';
+  test('a definition saved as JSON gives the same delta as the live one', () => {
+    const tables = { User: { checkConstraints: { nonempty: 'length("name") > 0' } } };
+    const previous = definePostgresDdl({ namespace: 'app', tables });
+    const current = definePostgresDdl({ namespace: 'app' });
+    const saved = JSON.parse(JSON.stringify(previous.definition));
+    expect(current.composeMigrationSql(saved)).toBe(
+      current.composeMigrationSql(previous.definition),
+    );
+    expect(current.composeMigrationSql(saved)).toContain('ixddl_app_User_nonempty');
+    expect(previous.composeMigrationSql(saved)).toBe('');
+  });
 
-    try {
-      configureDdl({ concurrentIndexes: true });
-      const composed = v2.composeMigrationSql(v1, prismaSql);
-      expect(composed).toContain('CREATE EXTENSION IF NOT EXISTS "pg_trgm";');
-      expect(composed).toContain('CREATE INDEX IF NOT EXISTS "User_name_trgm_idx"');
-      expect(composed).toContain('ADD CONSTRAINT "ixddl_app_User_nonempty"');
-    } finally {
-      resetDdlConfig();
-    }
+  test('the saved definition does not follow later edits to the input', () => {
+    const checkConstraints: Record<string, string> = { nonempty: 'length("name") > 0' };
+    const ddl = definePostgresDdl({ namespace: 'app', tables: { User: { checkConstraints } } });
+    checkConstraints.added = '1 = 1';
+    expect(ddl.definition.tables?.User?.checkConstraints).toEqual({
+      nonempty: 'length("name") > 0',
+    });
+  });
+
+  test('refuses a previous definition from another namespace or schema, or a handle', () => {
+    const ddl = definePostgresDdl({ namespace: 'app' });
+    expect(() => ddl.composeMigrationSql({ namespace: 'other' })).toThrow(
+      /previous definition namespace 'other' does not match/,
+    );
+    expect(() => ddl.composeMigrationSql({ namespace: 'app', schema: 'tenant' })).toThrow(
+      /previous definition schema 'tenant' does not match/,
+    );
+    expect(() => ddl.composeMigrationSql(ddl as never)).toThrow(/unknown option 'dialect'/);
   });
 });

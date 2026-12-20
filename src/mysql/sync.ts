@@ -1,7 +1,10 @@
 import { DdlError } from '../errors';
 import { assertNoUnknownKeys, managedPrefix } from '../naming';
-import { BASE_SYNC_OPTION_KEYS, parseOwnedMarker } from '../reconcile';
-import { normalizeSqlOutsideQuotes } from '../sqlLex';
+import {
+  BASE_SYNC_OPTION_KEYS,
+  POSTGRES_ONLY_SYNC_OPTION_KEYS,
+  parseOwnedMarker,
+} from '../reconcile';
 import type { SqlConnection, SyncOptions, SyncResult } from '../types';
 import {
   declaredMysqlObjects,
@@ -9,50 +12,17 @@ import {
   fetchMysqlIndexHasExpressions,
   indexMysqlCatalog,
   type MysqlIndexRow,
-  type MysqlTriggerRow,
 } from './inspect';
-import type {
-  NormalizedMysqlExpressionIndex,
-  NormalizedMysqlImmutable,
-  NormalizedMysqlSpec,
-} from './normalize';
+import type { NormalizedMysqlExpressionIndex, NormalizedMysqlSpec } from './normalize';
 import {
-  extractMysqlTriggerMarker,
   normalizeMysqlClause,
   renderMysqlCheckAddSql,
   renderMysqlCheckDropSql,
   renderMysqlExpressionIndexCreateSql,
-  renderMysqlImmutableTriggerBody,
-  renderMysqlImmutableTriggerSql,
   renderMysqlIndexDropSql,
-  renderMysqlTriggerDropSql,
 } from './render';
 
 const MYSQL_ER_FUNCTIONAL_INDEX_ON_FIELD = 3762;
-
-export const isOwnedMysqlTrigger = (row: MysqlTriggerRow, namespace: string): boolean => {
-  const embedded = extractMysqlTriggerMarker(row.statement);
-  return parseOwnedMarker(row.name, embedded, namespace, 'immutable') !== undefined;
-};
-
-export const compareMysqlTrigger = (
-  row: MysqlTriggerRow,
-  namespace: string,
-  imm: NormalizedMysqlImmutable,
-  op: 'update' | 'delete',
-): { readonly tableMatches: boolean; readonly owned: boolean; readonly matches: boolean } => {
-  const tableMatches = row.tableName.toLowerCase() === imm.table.toLowerCase();
-  const owned = isOwnedMysqlTrigger(row, namespace);
-  const expectedBody = renderMysqlImmutableTriggerBody(namespace, imm, op);
-  const matches =
-    tableMatches &&
-    owned &&
-    row.timing.toUpperCase() === 'BEFORE' &&
-    row.event.toUpperCase() === op.toUpperCase() &&
-    normalizeSqlOutsideQuotes(row.statement, { backslashEscapes: true }) ===
-      normalizeSqlOutsideQuotes(expectedBody, { backslashEscapes: true });
-  return { tableMatches, owned, matches };
-};
 
 export const matchesMysqlIndexKeyParts = (
   row: MysqlIndexRow,
@@ -66,12 +36,11 @@ export const matchesMysqlIndexKeyParts = (
 
 const installMysqlExpressionIndex = async (
   connection: SqlConnection,
-  namespace: string,
   schema: string,
   idx: NormalizedMysqlExpressionIndex,
 ): Promise<void> => {
   try {
-    await connection.execute(renderMysqlExpressionIndexCreateSql(namespace, idx, schema));
+    await connection.execute(renderMysqlExpressionIndexCreateSql(idx, schema));
   } catch (error) {
     const errObj = error as { errno?: number; code?: string } | null;
     const msg = error instanceof Error ? error.message : String(error);
@@ -110,9 +79,10 @@ export const syncMysqlDdl = async (
 ): Promise<SyncResult> => {
   assertNoUnknownKeys(
     'sync options',
-    options as Record<string, unknown>,
+    options,
     BASE_SYNC_OPTION_KEYS,
     'mysql',
+    POSTGRES_ONLY_SYNC_OPTION_KEYS,
   );
   const replaceChanged = options.replaceChanged ?? false;
   const prune = options.prune ?? false;
@@ -165,7 +135,7 @@ export const syncMysqlDdl = async (
   for (const idx of spec.expressionIndexes) {
     const existing = indexed.indexes.entry(idx.table, idx.objectName);
     if (!existing) {
-      await installMysqlExpressionIndex(connection, spec.namespace, schema, idx);
+      await installMysqlExpressionIndex(connection, schema, idx);
       created.push(idx.objectName);
       continue;
     }
@@ -202,40 +172,8 @@ export const syncMysqlDdl = async (
       );
     }
     await connection.execute(renderMysqlIndexDropSql(idx.table, idx.objectName, schema));
-    await installMysqlExpressionIndex(connection, spec.namespace, schema, idx);
+    await installMysqlExpressionIndex(connection, schema, idx);
     replaced.push(idx.objectName);
-  }
-
-  for (const imm of spec.immutables) {
-    for (const op of ['update', 'delete'] as const) {
-      const triggerName = op === 'update' ? imm.updateTriggerName : imm.deleteTriggerName;
-      const existing = indexed.triggers.get(triggerName);
-      if (!existing) {
-        await connection.execute(renderMysqlImmutableTriggerSql(spec.namespace, imm, op, schema));
-        created.push(triggerName);
-        continue;
-      }
-      const triggerMatch = compareMysqlTrigger(existing, spec.namespace, imm, op);
-      if (!triggerMatch.tableMatches || !triggerMatch.owned) {
-        throw new DdlError(
-          'unmanagedConflict',
-          `Trigger '${triggerName}' exists on '${existing.tableName}' without matching prisma-ddl ownership`,
-        );
-      }
-      if (triggerMatch.matches) {
-        unchanged.push(triggerName);
-        continue;
-      }
-      if (!replaceChanged) {
-        throw new DdlError(
-          'managedDrift',
-          `Immutable trigger '${triggerName}' on '${imm.table}' drifted from declaration (pass { replaceChanged: true } to replace)`,
-        );
-      }
-      await connection.execute(renderMysqlTriggerDropSql(triggerName, schema));
-      await connection.execute(renderMysqlImmutableTriggerSql(spec.namespace, imm, op, schema));
-      replaced.push(triggerName);
-    }
   }
 
   if (prune) {
@@ -252,13 +190,6 @@ export const syncMysqlDdl = async (
       if (!declared.indexes.has(idx.tableName, idx.name)) {
         await connection.execute(renderMysqlIndexDropSql(idx.tableName, idx.name, schema));
         pruned.push(idx.name);
-      }
-    }
-    for (const trg of catalog.triggers) {
-      if (!isOwnedMysqlTrigger(trg, spec.namespace)) continue;
-      if (!declared.triggers.has(trg.name)) {
-        await connection.execute(renderMysqlTriggerDropSql(trg.name, schema));
-        pruned.push(trg.name);
       }
     }
   }
@@ -279,11 +210,6 @@ export const dropManagedMysqlDdl = async (
   const schema = catalog.schema;
   const dropped: string[] = [];
 
-  for (const trg of catalog.triggers) {
-    if (!isOwnedMysqlTrigger(trg, spec.namespace)) continue;
-    await connection.execute(renderMysqlTriggerDropSql(trg.name, schema));
-    dropped.push(trg.name);
-  }
   for (const idx of catalog.indexes) {
     if (!parseOwnedMarker(idx.name, idx.comment, spec.namespace, 'expressionIndex')) continue;
     await connection.execute(renderMysqlIndexDropSql(idx.tableName, idx.name, schema));

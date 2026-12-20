@@ -1,7 +1,7 @@
 {
   "name": "@inixiative/prisma-ddl",
   "version": "0.2.0",
-  "description": "Dialect-aware declarative SQL DDL companion for Prisma 7: extensions, check constraints, expression indexes, exclusion constraints, guarded immutable tables, and concurrent index builds across db push and migrations",
+  "description": "Dialect-aware declarative SQL DDL companion for Prisma 7: extensions, check constraints, expression indexes, exclusion constraints, and concurrent index builds across db push and migrations",
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
@@ -89,16 +89,20 @@
       }
     }
   },
+  "peerDependencies": {
+    "@inixiative/globals": "^0.1.0"
+  },
   "devDependencies": {
     "@biomejs/biome": "2.5.2",
     "@inixiative/config": "^0.5.273",
+    "@inixiative/globals": "^0.1.0",
     "@types/bun": "1.4.4",
     "@types/node": "^25.3.5",
+    "@types/pg": "^8.15.5",
     "lefthook": "2.1.9",
     "mysql-memory-server": "1.17.0",
     "mysql2": "^3.16.0",
     "pg": "^8.16.3",
-    "@types/pg": "^8.15.5",
     "prisma": "7.10.1",
     "tsup": "8.5.1",
     "typescript": "6.0.3"

@@ -1,7 +1,8 @@
-import { ddlConfig } from '../config';
+import { engineGlobals } from '@inixiative/globals';
+import '../engineGlobals';
 import { assertNoUnknownKeys, managedPrefix } from '../naming';
 import { prepareConcurrentMigrationSql, spliceDdlIntoSql } from '../prismaMigrations';
-import { makeSpecRegistry, makeVerifyOrThrow, renderSpecDelta } from '../reconcile';
+import { makeVerifyOrThrow, previousSpecOf, renderSpecDelta } from '../reconcile';
 import type { MigrationSqlParts } from '../types';
 import { prebuildPostgresConcurrentPrismaIndexes } from './concurrent';
 import { type NormalizedPostgresSpec, normalizePostgresInput } from './normalize';
@@ -12,23 +13,14 @@ import {
   renderPostgresExclusionAddSql,
   renderPostgresExpressionIndexCreateSql,
   renderPostgresExtensionSql,
-  renderPostgresFunctionDropSql,
-  renderPostgresImmutableInstallBlock,
   renderPostgresIndexDropSql,
   renderPostgresIndexMarkerBlock,
-  renderPostgresTriggerDropSql,
 } from './render';
 import { dropManagedPostgresDdl, ensurePostgresExtensions, syncPostgresDdl } from './sync';
 import type { PostgresComposeMigrationOptions, PostgresDdlHandle, PostgresDdlInput } from './types';
 import { verifyPostgresDdl } from './verify';
 
-export {
-  configureDdl,
-  ddlConfig,
-  type PostgresExecutionConfig,
-  resetDdlConfig,
-  withDdlConfig,
-} from '../config';
+export type { PrismaDdlEngineGlobals } from '../engineGlobals';
 export { DdlError, type DdlErrorCode } from '../errors';
 export { prepareConcurrentMigrationSql } from '../prismaMigrations';
 export type {
@@ -47,16 +39,12 @@ export type {
   PostgresDdlInput,
   PostgresExclusionConstraint,
   PostgresExpressionIndex,
-  PostgresImmutableException,
-  PostgresImmutableOperation,
-  PostgresImmutablePolicy,
   PostgresIndexMethod,
   PostgresSyncOptions,
   PostgresTableDdl,
   PrebuildConcurrentResult,
 } from './types';
 
-const POSTGRES_SPECS = makeSpecRegistry<PostgresDdlHandle, NormalizedPostgresSpec>('postgresql');
 const POSTGRES_COMPOSE_OPTION_KEYS = new Set(['concurrentIndexes']);
 
 const renderPostgresDelta = (
@@ -96,38 +84,20 @@ const renderPostgresDelta = (
       renderPostgresConstraintMarkerBlock(spec.namespace, spec.schema, e),
     ],
   });
-  const immutables = renderSpecDelta({
-    current: spec.immutables,
-    previous: previous?.immutables ?? null,
-    keyOf: (im) => `${im.table}:${im.triggerName}`,
-    digestOf: (im) => im.specDigest,
-    renderDrop: (im) => [
-      renderPostgresTriggerDropSql(spec.schema, im.table, im.triggerName),
-      renderPostgresFunctionDropSql(spec.namespace, spec.schema, im.functionName),
-    ],
-    // Replace changed immutable policies atomically inside one DO block (no unprotected window between before/after).
-    atomicReplace: true,
-    renderCreate: (im, isReplacement) => [
-      renderPostgresImmutableInstallBlock(spec.namespace, spec.schema, im, {
-        dropExistingTrigger: isReplacement,
-      }),
-    ],
-  });
-
   return {
-    drops: [...immutables.drops, ...indexes.drops, ...exclusions.drops, ...checks.drops],
-    creates: [...checks.creates, ...indexes.creates, ...exclusions.creates, ...immutables.creates],
+    drops: [...indexes.drops, ...exclusions.drops, ...checks.drops],
+    creates: [...checks.creates, ...indexes.creates, ...exclusions.creates],
   };
 };
 
-/** Declare PostgreSQL DDL objects managed alongside Prisma (`extensions`, `checkConstraints`, `expressionIndexes`, `exclusionConstraints`, `immutable`). */
+/** Declare PostgreSQL DDL objects managed alongside Prisma (`extensions`, `checkConstraints`, `expressionIndexes`, `exclusionConstraints`). */
 export const defineDdl = (input: PostgresDdlInput): PostgresDdlHandle => {
   const spec = normalizePostgresInput(input);
   const verify = (connection: Parameters<PostgresDdlHandle['verify']>[0]) =>
     verifyPostgresDdl(connection, spec);
 
-  const migrationSqlParts = (previous: PostgresDdlHandle | null): MigrationSqlParts => {
-    const prevSpec = POSTGRES_SPECS.resolvePrevious(previous, spec);
+  const migrationSqlParts = (previous: PostgresDdlInput | null): MigrationSqlParts => {
+    const prevSpec = previousSpecOf(previous, spec, normalizePostgresInput);
     const prevExtensions = new Set(prevSpec?.extensions ?? []);
     const newExtensions = spec.extensions
       .filter((ext) => !prevExtensions.has(ext))
@@ -140,17 +110,18 @@ export const defineDdl = (input: PostgresDdlInput): PostgresDdlHandle => {
   };
 
   const composeMigrationSql = (
-    previous: PostgresDdlHandle | null,
+    previous: PostgresDdlInput | null,
     prismaMigrationSql = '',
     options: PostgresComposeMigrationOptions = {},
   ): string => {
     assertNoUnknownKeys(
       'composeMigrationSql options',
-      options as Record<string, unknown>,
+      options,
       POSTGRES_COMPOSE_OPTION_KEYS,
       'postgresql',
     );
-    const useConcurrent = options.concurrentIndexes ?? ddlConfig().concurrentIndexes;
+    const useConcurrent =
+      options.concurrentIndexes ?? engineGlobals.get('prismaDdl.concurrentIndexes');
     const basePrismaSql = useConcurrent
       ? prepareConcurrentMigrationSql(
           prismaMigrationSql,
@@ -162,11 +133,12 @@ export const defineDdl = (input: PostgresDdlInput): PostgresDdlHandle => {
     return spliceDdlIntoSql(basePrismaSql, parts.before, parts.after);
   };
 
-  const handle: PostgresDdlHandle = Object.freeze({
+  return Object.freeze({
     dialect: 'postgresql',
     namespace: spec.namespace,
     schema: spec.schema,
     extensions: spec.extensions,
+    definition: structuredClone(input),
     ensureExtensions: (connection) => ensurePostgresExtensions(connection, spec),
     sync: (connection, options) => syncPostgresDdl(connection, spec, options),
     verify,
@@ -177,7 +149,4 @@ export const defineDdl = (input: PostgresDdlInput): PostgresDdlHandle => {
     migrationSqlParts,
     composeMigrationSql,
   });
-
-  POSTGRES_SPECS.register(handle, spec);
-  return handle;
 };

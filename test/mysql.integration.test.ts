@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createDB } from 'mysql-memory-server';
 import mysql from 'mysql2/promise';
 import { DdlError, defineDdl, type SqlConnection } from '../src/mysql/index';
-import { splitSqlStatements } from '../src/sqlLex';
+import { createPrismaProject, DIFF_FROM_EMPTY } from './support/prismaProject';
 
 const MYSQL_VERSION = '8.4.11';
 
@@ -41,12 +41,6 @@ describe('MySQL 8.4 live integration (real mysqld)', () => {
         \`note\` VARCHAR(100) NOT NULL DEFAULT ''
       )
     `);
-    await conn.execute(`
-      CREATE TABLE \`AuditLog\` (
-        \`id\` VARCHAR(36) PRIMARY KEY,
-        \`action\` VARCHAR(100) NOT NULL
-      )
-    `);
   }, 60_000);
 
   afterAll(async () => {
@@ -54,7 +48,7 @@ describe('MySQL 8.4 live integration (real mysqld)', () => {
     await db?.stop();
   });
 
-  test('checkConstraints, functional expressionIndexes, guarded immutable triggers, drift (checks/indexes/triggers), NOT ENFORCED repair, no-churn replaceChanged, prune, and plain-column guard', async () => {
+  test('checkConstraints, functional expressionIndexes, drift, NOT ENFORCED repair, no-churn replaceChanged, prune, and plain-column guard', async () => {
     const v1 = defineDdl({
       namespace: 'app',
       tables: {
@@ -65,14 +59,6 @@ describe('MySQL 8.4 live integration (real mysqld)', () => {
           },
           expressionIndexes: {
             email_lower: { expression: 'LOWER(`email`)', unique: true },
-          },
-        },
-        AuditLog: {
-          immutable: {
-            allowWhenVariable: {
-              variable: 'appAllowAuditPurge',
-              operations: ['delete'],
-            },
           },
         },
       },
@@ -89,8 +75,6 @@ describe('MySQL 8.4 live integration (real mysqld)', () => {
       'ixddl_app_Invoice_nonnegative_amount',
       'ixddl_app_Invoice_non_forbidden_note',
       'ixddl_app_Invoice_email_lower',
-      'ixddl_app_AuditLog_immutable_u',
-      'ixddl_app_AuditLog_immutable_d',
     ]);
     await v1.verifyOrThrow(conn);
 
@@ -99,7 +83,7 @@ describe('MySQL 8.4 live integration (real mysqld)', () => {
     expect(second.created).toEqual([]);
     expect(second.replaced).toEqual([]);
     expect(second.repaired).toEqual([]);
-    expect(second.unchanged).toHaveLength(5);
+    expect(second.unchanged).toHaveLength(3);
 
     // Check constraint enforces amount >= 0
     await conn.execute(
@@ -117,27 +101,6 @@ describe('MySQL 8.4 live integration (real mysqld)', () => {
         `INSERT INTO \`Invoice\` (\`id\`, \`email\`, \`amount\`) VALUES ('inv3', 'alice@example.com', 50)`,
       ),
     ).rejects.toThrow(/Duplicate entry/);
-
-    // Guarded immutable triggers: block UPDATE and DELETE by default; allow DELETE only when @appAllowAuditPurge = 1
-    await conn.execute(`INSERT INTO \`AuditLog\` (\`id\`, \`action\`) VALUES ('a1', 'created')`);
-    await expect(
-      conn.execute(`UPDATE \`AuditLog\` SET \`action\` = 'tampered' WHERE \`id\` = 'a1'`),
-    ).rejects.toThrow(/immutable/);
-    await expect(conn.execute(`DELETE FROM \`AuditLog\` WHERE \`id\` = 'a1'`)).rejects.toThrow(
-      /immutable/,
-    );
-
-    const dedicated = await pool.getConnection();
-    try {
-      await dedicated.query('SET @appAllowAuditPurge = 1');
-      await expect(
-        dedicated.query(`UPDATE \`AuditLog\` SET \`action\` = 'tampered' WHERE \`id\` = 'a1'`),
-      ).rejects.toThrow(/immutable/);
-      await dedicated.query(`DELETE FROM \`AuditLog\` WHERE \`id\` = 'a1'`);
-    } finally {
-      await dedicated.query('SET @appAllowAuditPurge = NULL');
-      dedicated.release();
-    }
 
     // Disguised plain-column expression index fails closed
     const badPlain = defineDdl({
@@ -163,7 +126,7 @@ describe('MySQL 8.4 live integration (real mysqld)', () => {
     expect(repaired.repaired).toEqual(['ixddl_app_Invoice_nonnegative_amount']);
     await v1.verifyOrThrow(conn);
 
-    // Real drift detection across check, expressionIndex, and immutable trigger
+    // Real drift detection across check, and expressionIndex
     const v2 = defineDdl({
       namespace: 'app',
       tables: {
@@ -176,19 +139,11 @@ describe('MySQL 8.4 live integration (real mysqld)', () => {
             email_lower: { expression: 'LOWER(TRIM(`email`))', unique: true },
           },
         },
-        AuditLog: {
-          immutable: true,
-        },
       },
     });
     const drift = await v2.verify(conn);
     expect(drift.ok).toBe(false);
-    expect(drift.diagnostics.map((d) => d.code).sort()).toEqual([
-      'catalogDrift',
-      'catalogDrift',
-      'catalogDrift',
-      'specDrift',
-    ]);
+    expect(drift.diagnostics.map((d) => d.code).sort()).toEqual(['catalogDrift', 'specDrift']);
     try {
       await v2.sync(conn);
       expect.unreachable('expected managedDrift');
@@ -200,15 +155,8 @@ describe('MySQL 8.4 live integration (real mysqld)', () => {
     expect(replaced.replaced).toEqual([
       'ixddl_app_Invoice_nonnegative_amount',
       'ixddl_app_Invoice_email_lower',
-      'ixddl_app_AuditLog_immutable_u',
-      'ixddl_app_AuditLog_immutable_d',
     ]);
     await v2.verifyOrThrow(conn);
-
-    // Unmarked trigger with `ixddl_app_` prefix must NEVER be treated as owned, overwritten, or pruned!
-    await conn.execute(
-      `CREATE TRIGGER \`ixddl_app_AuditLog_unmanaged\` BEFORE INSERT ON \`AuditLog\` FOR EACH ROW BEGIN SET NEW.\`action\` = NEW.\`action\`; END`,
-    );
 
     // Composite key-part weakening (appending plain column to unique expression index while keeping marker) must fail verify()
     const [existingIdxRow] = await conn.query<{ comment: string }>(
@@ -224,16 +172,14 @@ describe('MySQL 8.4 live integration (real mysqld)', () => {
     await v2.sync(conn, { replaceChanged: true });
     await v2.verifyOrThrow(conn);
 
-    // Orphan detection + explicit prune (must NOT touch the unmarked trigger!)
+    // Orphan detection + explicit prune
     const empty = defineDdl({ namespace: 'app', tables: {} });
     const orphanRes = await empty.verify(conn);
     expect(orphanRes.ok).toBe(false);
     expect(orphanRes.diagnostics.every((d) => d.code === 'orphan')).toBe(true);
     const pruned = await empty.sync(conn, { prune: true });
-    expect(pruned.pruned).toHaveLength(5);
-    expect(pruned.pruned).not.toContain('ixddl_app_AuditLog_unmanaged');
+    expect(pruned.pruned).toHaveLength(3);
     await empty.verifyOrThrow(conn);
-    await conn.execute(`DROP TRIGGER \`ixddl_app_AuditLog_unmanaged\``);
   });
 
   test('explicit schema qualification works against a secondary MySQL database without USE', async () => {
@@ -254,45 +200,80 @@ describe('MySQL 8.4 live integration (real mysqld)', () => {
         Ledger: {
           checkConstraints: { positive: '`amount` >= 0' },
           expressionIndexes: { code_lower: { expression: 'LOWER(`code`)', unique: true } },
-          immutable: true,
         },
       },
     });
 
     const synced = await ddl.sync(conn);
-    expect(synced.created).toHaveLength(4);
+    expect(synced.created).toHaveLength(2);
     await ddl.verifyOrThrow(conn);
     const dropped = await ddl.dropManaged(conn);
-    expect(dropped).toHaveLength(4);
+    expect(dropped).toHaveLength(2);
     await conn.execute(`DROP DATABASE \`${otherSchema}\``);
   });
 
-  test('composeMigrationSql replays baseline on a fresh MySQL schema and passes verify()', async () => {
+  test('a hand-made index with a managed name is an unmanaged conflict to verify and sync', async () => {
+    await conn.execute(
+      `CREATE INDEX \`ixddl_hand_Invoice_email_lower\` ON \`Invoice\` (\`email\`)`,
+    );
     const ddl = defineDdl({
-      namespace: 'base',
-      tables: {
-        Order: {
-          checkConstraints: { positive_total: '`total` >= 0' },
-          expressionIndexes: { code_lower: { expression: 'LOWER(`code`)', unique: true } },
-          immutable: true,
-        },
-      },
+      namespace: 'hand',
+      tables: { Invoice: { expressionIndexes: { email_lower: { expression: 'LOWER(`email`)' } } } },
     });
-
-    const prismaDiff = `
-      CREATE TABLE \`Order\` (
-        \`id\` VARCHAR(36) PRIMARY KEY,
-        \`code\` VARCHAR(64) NOT NULL,
-        \`total\` INT NOT NULL
-      );
-    `;
-    const baseline = ddl.composeMigrationSql(null, prismaDiff);
-    for (const stmt of splitSqlStatements(baseline, { backslashEscapes: true })) {
-      await conn.execute(stmt.text);
-    }
-
-    await ddl.verifyOrThrow(conn);
-    const dropped = await ddl.dropManaged(conn);
-    expect(dropped).toHaveLength(4);
+    expect((await ddl.verify(conn)).diagnostics.map((d) => d.code)).toEqual(['unmanagedConflict']);
+    await expect(ddl.sync(conn)).rejects.toThrow(/without prisma-ddl ownership/);
+    await conn.execute(`DROP INDEX \`ixddl_hand_Invoice_email_lower\` ON \`Invoice\``);
   });
+
+  test('prisma migrate deploy applies the baseline and a later change from the saved definition', async () => {
+    const schema = 'prisma_ddl_migrate';
+    await conn.execute(`CREATE DATABASE \`${schema}\``);
+    const migrated = mysql.createPool({
+      host: '127.0.0.1',
+      port: db.port,
+      user: db.username,
+      database: schema,
+    });
+    const project = createPrismaProject(`
+      datasource db {
+        provider = "mysql"
+      }
+      model Order {
+        id    String @id @db.VarChar(36)
+        code  String @db.VarChar(64)
+        total Int
+      }
+    `);
+    try {
+      const url = `mysql://${db.username}@127.0.0.1:${db.port}/${schema}`;
+      const migratedConnection = createMysqlConnection(migrated);
+      const first = defineDdl({
+        namespace: 'base',
+        tables: {
+          Order: {
+            checkConstraints: { positive_total: '`total` >= 0' },
+            expressionIndexes: { code_lower: { expression: 'LOWER(`code`)', unique: true } },
+          },
+        },
+      });
+      const diff = project.prisma(DIFF_FROM_EMPTY, url);
+      expect(diff).toMatchObject({ code: 0 });
+      project.writeMigration('0_init', first.composeMigrationSql(null, diff.out), 'mysql');
+      expect(project.prisma(['migrate', 'deploy'], url)).toMatchObject({ code: 0 });
+      await first.verifyOrThrow(migratedConnection);
+
+      const saved = JSON.parse(JSON.stringify(first.definition));
+      const second = defineDdl({
+        namespace: 'base',
+        tables: { Order: { checkConstraints: { positive_total: '`total` > 0' } } },
+      });
+      project.writeMigration('1_change', second.composeMigrationSql(saved), 'mysql');
+      expect(project.prisma(['migrate', 'deploy'], url)).toMatchObject({ code: 0 });
+      await second.verifyOrThrow(migratedConnection);
+    } finally {
+      project.remove();
+      await migrated.end();
+      await conn.execute(`DROP DATABASE \`${schema}\``);
+    }
+  }, 60_000);
 });

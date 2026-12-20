@@ -2,7 +2,6 @@ import { quoteSqlLiteral } from '../naming';
 import { indexByTableAndName, TableObjectMap } from '../reconcile';
 import type { SqlConnection } from '../types';
 import type { NormalizedPostgresSpec } from './normalize';
-import { POSTGRES_TRIGGER_DEFINITION_EXPRESSION } from './render';
 
 export type PostgresConstraintRow = {
   readonly tableName: string;
@@ -22,31 +21,13 @@ export type PostgresIndexRow = {
   readonly comment: string | null;
 };
 
-export type PostgresTriggerRow = {
-  readonly tableName: string;
-  readonly name: string;
-  readonly functionName: string;
-  readonly enabled: string;
-  readonly definition: string;
-  readonly comment: string | null;
-};
-
-export type PostgresFunctionRow = {
-  readonly name: string;
-  readonly comment: string | null;
-};
-
 export type PostgresCatalogSnapshot = {
   readonly extensions: ReadonlySet<string>;
   readonly constraints: readonly PostgresConstraintRow[];
   readonly indexes: readonly PostgresIndexRow[];
-  readonly triggers: readonly PostgresTriggerRow[];
-  readonly functions: readonly PostgresFunctionRow[];
 };
 
 const toBoolean = (value: unknown): boolean => value === true || value === 't' || value === 1;
-
-export const isEnabledTriggerMode = (mode: string): boolean => mode === 'O' || mode === 'A';
 
 export const indexPostgresCatalog = (catalog: PostgresCatalogSnapshot) => ({
   constraints: indexByTableAndName(
@@ -55,12 +36,6 @@ export const indexPostgresCatalog = (catalog: PostgresCatalogSnapshot) => ({
     (c) => c.name,
   ),
   indexes: new Map(catalog.indexes.map((i) => [i.name, i])),
-  triggers: indexByTableAndName(
-    catalog.triggers,
-    (t) => t.tableName,
-    (t) => t.name,
-  ),
-  functions: new Map(catalog.functions.map((f) => [f.name, f])),
 });
 
 export const declaredPostgresObjects = (spec: NormalizedPostgresSpec) => {
@@ -68,13 +43,7 @@ export const declaredPostgresObjects = (spec: NormalizedPostgresSpec) => {
   for (const c of spec.checks) constraints.set(c.table, c.objectName, true);
   for (const e of spec.exclusions) constraints.set(e.table, e.objectName, true);
   const indexes = new Set(spec.expressionIndexes.map((i) => i.objectName));
-  const triggers = new TableObjectMap<true>();
-  const functions = new Set<string>();
-  for (const im of spec.immutables) {
-    triggers.set(im.table, im.triggerName, true);
-    functions.add(im.functionName);
-  }
-  return { constraints, indexes, triggers, functions };
+  return { constraints, indexes };
 };
 
 /**
@@ -159,38 +128,6 @@ export const fetchPostgresCatalog = async (
     `,
   );
 
-  const triggerRows = await queryWithCanonicalSearchPath(
-    connection,
-    `
-      SELECT
-        r.relname AS "tableName",
-        t.tgname AS "name",
-        p.proname AS "functionName",
-        t.tgenabled::pg_catalog.text AS "enabled",
-        ${POSTGRES_TRIGGER_DEFINITION_EXPRESSION} AS "definition",
-        pg_catalog.obj_description(t.oid, 'pg_trigger') AS "comment"
-      FROM _sp, pg_catalog.pg_trigger t
-      JOIN pg_catalog.pg_class r ON r.oid = t.tgrelid
-      JOIN pg_catalog.pg_namespace n ON n.oid = r.relnamespace
-      JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
-      WHERE _sp.applied IS NOT NULL
-        AND n.nspname = ${schemaLiteral}
-        AND NOT t.tgisinternal
-      ORDER BY r.relname, t.tgname
-    `,
-  );
-
-  const functionRows = await connection.query<Record<string, unknown>>(`
-    SELECT
-      p.proname AS "name",
-      pg_catalog.obj_description(p.oid, 'pg_proc') AS "comment"
-    FROM pg_catalog.pg_proc p
-    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-    WHERE n.nspname = ${schemaLiteral}
-      AND p.pronargs = 0
-    ORDER BY p.proname
-  `);
-
   return {
     extensions,
     constraints: constraintRows.map((row) => ({
@@ -207,18 +144,6 @@ export const fetchPostgresCatalog = async (
       isValid: toBoolean(row.isValid),
       hasExpressions: toBoolean(row.hasExpressions),
       definition: String(row.definition),
-      comment: row.comment === null || row.comment === undefined ? null : String(row.comment),
-    })),
-    triggers: triggerRows.map((row) => ({
-      tableName: String(row.tableName),
-      name: String(row.name),
-      functionName: String(row.functionName),
-      enabled: String(row.enabled),
-      definition: String(row.definition),
-      comment: row.comment === null || row.comment === undefined ? null : String(row.comment),
-    })),
-    functions: functionRows.map((row) => ({
-      name: String(row.name),
       comment: row.comment === null || row.comment === undefined ? null : String(row.comment),
     })),
   };

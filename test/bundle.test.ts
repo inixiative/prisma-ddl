@@ -1,11 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { engineGlobals } from '@inixiative/globals';
 
 const DIST_DIR = join(import.meta.dir, '../dist');
 
 describe('built bundle ESM/CJS cross-entry interop', () => {
-  test('dist root and subpath bundles share spec registry, engine globals, and DdlError instanceof', async () => {
+  test('dist root and subpath bundles share engine globals, saved definitions, and DdlError instanceof', async () => {
     const rootEsmPath = join(DIST_DIR, 'index.js');
     const pgEsmPath = join(DIST_DIR, 'postgresql/index.js');
     const rootCjsPath = join(DIST_DIR, 'index.cjs');
@@ -22,20 +23,25 @@ describe('built bundle ESM/CJS cross-entry interop', () => {
     const pgCjs = require(pgCjsPath);
 
     try {
-      // Engine globals shared across ESM root, ESM subpath, CJS root, CJS subpath
-      rootEsm.configureDdl({ concurrentIndexes: true });
-      expect(pgEsm.ddlConfig().concurrentIndexes).toBe(true);
-      expect(rootCjs.ddlConfig().concurrentIndexes).toBe(true);
-      expect(pgCjs.ddlConfig().concurrentIndexes).toBe(true);
+      engineGlobals.set('prismaDdl.concurrentIndexes', true);
+      const prismaSql = 'CREATE INDEX "User_x_idx" ON "User"("x");';
+      for (const defineDdl of [
+        rootEsm.definePostgresDdl,
+        pgEsm.defineDdl,
+        rootCjs.definePostgresDdl,
+        pgCjs.defineDdl,
+      ])
+        expect(defineDdl({ namespace: 'interop' }).composeMigrationSql(null, prismaSql)).toContain(
+          'CREATE INDEX IF NOT EXISTS "User_x_idx"',
+        );
 
-      // Spec registry shared across ESM root & CJS subpath
       const v1 = rootEsm.definePostgresDdl({ namespace: 'interop', extensions: [] });
       const v2 = pgCjs.defineDdl({
         namespace: 'interop',
         extensions: ['pg_trgm'],
         tables: { User: { checkConstraints: { nonneg: '"x" >= 0' } } },
       });
-      const parts = v2.migrationSqlParts(v1);
+      const parts = v2.migrationSqlParts(v1.definition);
       expect(parts.before).toContain('CREATE EXTENSION IF NOT EXISTS "pg_trgm";');
       expect(parts.after).toContain('ADD CONSTRAINT "ixddl_interop_User_nonneg"');
 
@@ -51,7 +57,7 @@ describe('built bundle ESM/CJS cross-entry interop', () => {
       expect(caught).toBeInstanceOf(rootCjs.DdlError);
       expect(caught).toBeInstanceOf(pgCjs.DdlError);
     } finally {
-      rootEsm.resetDdlConfig();
+      engineGlobals.reset();
     }
   });
 });
