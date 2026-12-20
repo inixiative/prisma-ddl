@@ -6,7 +6,7 @@ import {
   parseOwnedMarker,
   TableObjectMap,
 } from '../reconcile';
-import type { NameHolder, SqlConnection } from '../types';
+import type { NameLookup, SqlConnection } from '../types';
 import type { NormalizedMysqlExpressionIndex, NormalizedMysqlSpec } from './normalize';
 import { normalizeMysqlClause } from './render';
 
@@ -143,9 +143,7 @@ export const makeMysqlLookup = (catalog: MysqlCatalogSnapshot, spec: NormalizedM
   const orphaned = orphanedMysqlObjects(catalog, spec);
 
   return {
-    check: (
-      item: NormalizedCheck,
-    ): { readonly row?: MysqlCheckRow; readonly heldBy?: NameHolder } => {
+    check: (item: NormalizedCheck): NameLookup<MysqlCheckRow> => {
       const row = checks.get(item.objectName.toLowerCase());
       if (!row) return {};
       if (orphaned.checks.includes(row)) return { heldBy: 'orphan' };

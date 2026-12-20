@@ -90,7 +90,7 @@ export type PostgresDdlHandle = {
     connection: SqlConnection,
     pendingMigrationSqls: readonly string[],
   ): Promise<PrebuildConcurrentResult>;
-  /** Render `{ before, after }` SQL delta from `previous` (`null` = full spec for baseline). */
+  /** Render `{ before, after }` SQL delta from `previous` (`null` = full definition for baseline). */
   migrationSqlParts(previous: PostgresDdlDefinition | null): MigrationSqlParts;
   /**
    * Compose a self-contained migration or baseline (`previous = null`) SQL script combining

@@ -10,7 +10,7 @@ import { normalizeSqlOutsideQuotes } from '../sqlLex';
 import type {
   DdlDiagnostic,
   DdlDiagnosticCode,
-  NameHolder,
+  NameLookup,
   SqlConnection,
   SyncOptions,
   SyncResult,
@@ -59,9 +59,7 @@ const orphanedSqliteIndexes = (
 const makeSqliteLookup = (indexes: readonly SqliteIndexRow[], spec: NormalizedSqliteSpec) => {
   const byName = new Map(indexes.map((i) => [asciiLower(i.name), i]));
   const orphaned = orphanedSqliteIndexes(indexes, spec);
-  return (
-    idx: NormalizedSqliteExpressionIndex,
-  ): { readonly row?: SqliteIndexRow; readonly heldBy?: NameHolder } => {
+  return (idx: NormalizedSqliteExpressionIndex): NameLookup<SqliteIndexRow> => {
     const row = byName.get(asciiLower(idx.objectName));
     if (!row) return {};
     if (orphaned.includes(row)) return { heldBy: 'orphan' };

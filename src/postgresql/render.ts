@@ -118,7 +118,6 @@ export const renderPostgresIndexMarkerBlock = (
   return wrapDoBlock(body);
 };
 
-const PROBE_TABLE = 'pg_temp."ixddl_probe"';
 const PROBE_INDEX = 'ixddl_probe_index';
 
 /** The message `renderPostgresIndexMatchBlock` raises with when the two indexes differ. */
@@ -131,27 +130,31 @@ export const INDEX_DIFFERS = 'prisma-ddl: existing index differs from the pendin
  */
 export const renderPostgresIndexMatchBlock = (schema: string, index: ParsedPrismaIndex): string => {
   const existing = quoteSqlLiteral(`${quoteDouble(schema)}.${quoteDouble(index.indexName)}`);
+  // Named as the real table, because an index expression may qualify a column with it.
+  const probeTable = `pg_temp.${quoteDouble(index.table)}`;
   const probe = quoteSqlLiteral(`pg_temp.${quoteDouble(PROBE_INDEX)}`);
   const body = [
     'DECLARE _same pg_catalog.bool := false;',
     'BEGIN',
-    `  CREATE TEMPORARY TABLE "ixddl_probe" (LIKE ${qualifiedTable(schema, index.table)}) ON COMMIT DROP;`,
+    `  CREATE TEMPORARY TABLE ${quoteDouble(index.table)} (LIKE ${qualifiedTable(schema, index.table)});`,
     '  BEGIN',
-    `    EXECUTE ${quoteSqlLiteral(toProbeIndexSql(index, PROBE_INDEX, PROBE_TABLE))};`,
+    `    EXECUTE ${quoteSqlLiteral(toProbeIndexSql(index, PROBE_INDEX, probeTable))};`,
     '    SELECT pg_catalog.count(DISTINCT pg_catalog.jsonb_build_array(',
-    '      i.relam::pg_catalog.text, i.reloptions, ix.indisunique, ix.indnkeyatts,',
+    '      i.relam::pg_catalog.text, i.reloptions, ix.indisunique, ix.indimmediate, ix.indisexclusion, ix.indnkeyatts,',
     '      ix.indclass::pg_catalog.text, ix.indcollation::pg_catalog.text, ix.indoption::pg_catalog.text,',
     "      pg_catalog.to_jsonb(ix) -> 'indnullsnotdistinct',",
     '      (SELECT pg_catalog.array_agg(pg_catalog.pg_get_indexdef(ix.indexrelid, k, false) ORDER BY k)',
     '       FROM pg_catalog.generate_series(1, ix.indnatts::pg_catalog.int4) k),',
+    '      (SELECT pg_catalog.jsonb_agg(a.attoptions ORDER BY a.attnum)',
+    '       FROM pg_catalog.pg_attribute a WHERE a.attrelid = ix.indexrelid),',
     '      pg_catalog.pg_get_expr(ix.indpred, ix.indrelid)',
     '    )) = 1 INTO _same',
     '    FROM pg_catalog.pg_index ix JOIN pg_catalog.pg_class i ON i.oid = ix.indexrelid',
     `    WHERE i.oid IN (${existing}::pg_catalog.regclass, ${probe}::pg_catalog.regclass);`,
-    '  EXCEPTION WHEN undefined_column OR undefined_function OR undefined_object THEN',
+    '  EXCEPTION WHEN undefined_column THEN',
     '    _same := false;',
     '  END;',
-    `  DROP TABLE ${PROBE_TABLE};`,
+    `  DROP TABLE ${probeTable};`,
     `  IF NOT _same THEN RAISE EXCEPTION ${quoteSqlLiteral(INDEX_DIFFERS)}; END IF;`,
     'END;',
   ].join('\n');

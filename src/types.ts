@@ -20,6 +20,8 @@ export type DdlDiagnosticCode =
 /** What has a declared object's name instead: an orphan that prune would drop, or something we do not own. */
 export type NameHolder = 'orphan' | 'unowned';
 
+export type NameLookup<Row> = { readonly row?: Row; readonly heldBy?: NameHolder };
+
 export type DdlDiagnostic = {
   readonly code: DdlDiagnosticCode;
   readonly kind: DdlObjectKind;
@@ -35,12 +37,12 @@ export type VerifyResult = {
 
 export type SyncOptions = {
   /**
-   * Drop and recreate managed objects whose declared specification changed.
+   * Drop and recreate managed objects whose declaration changed.
    * Defaults to `false` (fails closed with `DdlError('managedDrift')`).
    */
   readonly replaceChanged?: boolean;
   /**
-   * Drop owned objects in this namespace that are no longer declared in the specification.
+   * Drop owned objects in this namespace that are no longer declared in the definition.
    * Defaults to `false` so switching branches against a shared database never silently drops invariants.
    */
   readonly prune?: boolean;

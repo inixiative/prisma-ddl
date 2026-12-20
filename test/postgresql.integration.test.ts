@@ -563,6 +563,8 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
         `(lower("valueKey"), "id" DESC NULLS LAST)`,
         `("valueKey" ASC NULLS LAST) INCLUDE ("id") WITH (fillfactor = 70)`,
         `USING gin ("valueKey" gin_trgm_ops)`,
+        `USING gist ("valueKey" gist_trgm_ops(siglen = 32))`,
+        `(lower("Contact"."valueKey"))`,
       ]) {
         const first = await ddlV2.prebuildConcurrentPrismaIndexes(conn, [onContact(rest)]);
         expect(first.created).toEqual(['Contact_probe_idx']);
@@ -585,6 +587,27 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
           ddlV2.prebuildConcurrentPrismaIndexes(conn, [onContact(different)]),
         ).rejects.toMatchObject({ code: 'unmanagedConflict' });
       await conn.execute(`DROP INDEX "public"."Contact_probe_idx"`);
+
+      for (const [existing, pending] of [
+        [
+          `CREATE INDEX "Contact_probe_idx" ON "Contact" USING gist ("valueKey" gist_trgm_ops(siglen = 32))`,
+          `USING gist ("valueKey" gist_trgm_ops(siglen = 256))`,
+        ],
+        [
+          `ALTER TABLE "Contact" ADD CONSTRAINT "Contact_probe_idx" EXCLUDE USING btree ("valueKey" WITH =)`,
+          `("valueKey")`,
+        ],
+      ] as const) {
+        await conn.execute(existing);
+        await expect(
+          ddlV2.prebuildConcurrentPrismaIndexes(conn, [onContact(pending)]),
+        ).rejects.toMatchObject({ code: 'unmanagedConflict' });
+        await conn.execute(
+          existing.startsWith('ALTER')
+            ? `ALTER TABLE "Contact" DROP CONSTRAINT "Contact_probe_idx"`
+            : `DROP INDEX "Contact_probe_idx"`,
+        );
+      }
 
       // Multi-migration cumulative ALTER TABLE in migA skips prebuild for migB index on Contact
       const alterMig = `ALTER TABLE "Contact" ADD COLUMN "extra" TEXT;`;

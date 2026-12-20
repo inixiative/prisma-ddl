@@ -1,7 +1,7 @@
 import type { ParsedMarker } from '../naming';
 import { quoteSqlLiteral } from '../naming';
 import { indexByTableAndName, type NormalizedCheck, parseOwnedMarker } from '../reconcile';
-import type { NameHolder, SqlConnection } from '../types';
+import type { NameHolder, NameLookup, SqlConnection } from '../types';
 import type {
   NormalizedPostgresExclusion,
   NormalizedPostgresExpressionIndex,
@@ -84,15 +84,13 @@ export const makePostgresLookup = (
   return {
     constraint: (
       item: NormalizedCheck | NormalizedPostgresExclusion,
-    ): { readonly row?: PostgresConstraintRow; readonly heldBy?: NameHolder } => {
+    ): NameLookup<PostgresConstraintRow> => {
       const row = constraints.entry(item.table, item.objectName);
       if (row) return orphaned.constraints.includes(row) ? { heldBy: 'orphan' } : { row };
       const holder = item.kind === 'exclusion' ? indexes.get(item.objectName) : undefined;
       return holder ? { heldBy: indexHolder(holder) } : {};
     },
-    index: (
-      item: NormalizedPostgresExpressionIndex,
-    ): { readonly row?: PostgresIndexRow; readonly heldBy?: NameHolder } => {
+    index: (item: NormalizedPostgresExpressionIndex): NameLookup<PostgresIndexRow> => {
       const row = indexes.get(item.objectName);
       if (!row) return {};
       if (row.tableName !== item.table || indexHolder(row) === 'orphan')

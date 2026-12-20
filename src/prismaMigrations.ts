@@ -226,7 +226,7 @@ export const toConcurrentIndexSql = (index: ParsedPrismaIndex, targetSchema: str
   withIndexHead(
     index,
     `CONCURRENTLY IF NOT EXISTS ${quoteDouble(index.indexName)}`,
-    `${quoteDouble(index.schema ?? targetSchema)}.${quoteDouble(index.table)}`,
+    `${quoteDouble(targetSchema)}.${quoteDouble(index.table)}`,
   );
 
 /** The same index under another name, on a stand-in for its table. */
