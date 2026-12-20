@@ -86,25 +86,22 @@ Re-running `prisma db push` keeps every managed object, and `prisma migrate diff
 ### Launched apps: `migrate`
 
 ```ts
-const migrationDir = 'prisma/migrations/0_init';
-const definitionPath = (dir) => `${dir}/ddl.definition.json`;
-
 // Baseline (first migration): Prisma's full diff plus every managed object.
 //   prisma migrate diff --from-empty --to-schema ./schema.prisma --script > prisma.sql
-writeFileSync(`${migrationDir}/migration.sql`, ddl.composeMigrationSql(null, prismaMigrationSql));
-writeFileSync(definitionPath(migrationDir), JSON.stringify(ddl.definition, null, 2));
+const baselineSql = ddl.composeMigrationSql(null, prismaMigrationSql);
+writeFileSync('prisma/ddl.definition.json', JSON.stringify(ddl.definition, null, 2));
 
-// Every later migration: the newest saved definition, and the SQL Prisma generated
-// (`prisma migrate dev --create-only`).
-const previous = JSON.parse(readFileSync(definitionPath(newestMigrationDirWithOne), 'utf8'));
-writeFileSync(`${newMigrationDir}/migration.sql`, ddl.composeMigrationSql(previous, prismaMigrationSql));
-writeFileSync(definitionPath(newMigrationDir), JSON.stringify(ddl.definition, null, 2));
+// Every later migration: the definition saved by the previous one, and the SQL Prisma generated.
+const previous = JSON.parse(readFileSync('prisma/ddl.definition.json', 'utf8'));
+const migrationSql = ddl.composeMigrationSql(previous, prismaMigrationSql);
+writeFileSync('prisma/ddl.definition.json', JSON.stringify(ddl.definition, null, 2));
 
+// Write the result to prisma/migrations/<name>/migration.sql, then:
 //   prisma migrate deploy
 await ddl.verifyOrThrow(conn);
 ```
 
-`composeMigrationSql` puts extensions and drops of removed or changed objects **before** Prisma's SQL, and creates **after** it. It works out what changed from `ddl.definition`, the definition as plain JSON. Keep the saved file in its migration's folder: without it, the next migration cannot know what to drop, and deleting an unapplied migration then drops its definition too. `migrationSqlParts(previous)` is empty on both sides when a change needs no migration.
+`composeMigrationSql` puts extensions and drops of removed or changed objects **before** Prisma's SQL, and creates **after** it. It works out what changed from `ddl.definition`, the definition as plain JSON. Commit the saved file with the migration: without it, the next migration cannot know what to drop. `previous` must describe what the migrations produce together, so if you delete an unapplied migration, restore the file it was saved with. `migrationSqlParts(previous)` is empty on both sides when a change needs no migration.
 
 ## Dialect support at a glance
 
