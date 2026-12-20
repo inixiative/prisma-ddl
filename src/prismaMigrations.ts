@@ -544,7 +544,7 @@ export const spliceDdlIntoSql = (
   afterSql: string,
 ): string => {
   if (typeof prismaSql !== 'string') {
-    throw new DdlError('invalid_definition', 'Prisma migration SQL must be a string');
+    throw new DdlError('invalidDefinition', 'Prisma migration SQL must be a string');
   }
   const trimmedBefore = beforeSql.trim();
   const trimmedAfter = afterSql.trim();

@@ -14,14 +14,14 @@ export const DDL_OBJECT_KIND_SET: ReadonlySet<string> = new Set(DDL_OBJECT_KINDS
 
 export type DdlDiagnosticCode =
   | 'missing'
-  | 'spec_drift'
-  | 'catalog_drift'
+  | 'specDrift'
+  | 'catalogDrift'
   | 'unvalidated'
-  | 'not_enforced'
-  | 'invalid_index'
-  | 'plain_column_index'
-  | 'disabled_trigger'
-  | 'unmanaged_conflict'
+  | 'notEnforced'
+  | 'invalidIndex'
+  | 'plainColumnIndex'
+  | 'disabledTrigger'
+  | 'unmanagedConflict'
   | 'orphan';
 
 export type DdlDiagnostic = {
@@ -40,7 +40,7 @@ export type VerifyResult = {
 export type SyncOptions = {
   /**
    * Drop and recreate managed objects whose declared specification changed.
-   * Defaults to `false` (fails closed with `DdlError('managed_drift')`).
+   * Defaults to `false` (fails closed with `DdlError('managedDrift')`).
    */
   readonly replaceChanged?: boolean;
   /**

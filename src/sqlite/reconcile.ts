@@ -28,7 +28,7 @@ const installSqliteExpressionIndex = async (
   if (!hasExpressions) {
     await connection.execute(renderSqliteIndexDropSql(idx.objectName));
     throw new DdlError(
-      'plain_column_index',
+      'plainColumnIndex',
       `Expression index '${idx.table}.${idx.key}' (${idx.expression}) folded to a plain-column index in SQLite (no cid = -2 key in PRAGMA index_xinfo). Declare plain-column indexes in schema.prisma.`,
     );
   }
@@ -57,7 +57,7 @@ const reconcileSqliteObject = async (params: {
   }
   if (asciiLower(existing.tableName) !== asciiLower(table)) {
     throw new DdlError(
-      'unmanaged_conflict',
+      'unmanagedConflict',
       `${label} '${name}' already exists on different table '${existing.tableName}'`,
     );
   }
@@ -67,7 +67,7 @@ const reconcileSqliteObject = async (params: {
   }
   if (!replaceChanged) {
     throw new DdlError(
-      'managed_drift',
+      'managedDrift',
       `${label} '${name}' drifted from declaration (pass { replaceChanged: true } to replace)`,
     );
   }
@@ -99,7 +99,7 @@ const verifySqliteObject = (params: {
   }
   if (asciiLower(row.tableName) !== asciiLower(table)) {
     diagnostics.push({
-      code: 'unmanaged_conflict',
+      code: 'unmanagedConflict',
       kind,
       name,
       table,
@@ -110,7 +110,7 @@ const verifySqliteObject = (params: {
   params.extraChecks?.();
   if (normalizeSqlOutsideQuotes(row.sql) !== normalizeSqlOutsideQuotes(expectedSql)) {
     diagnostics.push({
-      code: 'catalog_drift',
+      code: 'catalogDrift',
       kind,
       name,
       table,
@@ -153,7 +153,7 @@ export const syncSqliteDdl = async (
       !existing.hasExpressions
     ) {
       throw new DdlError(
-        'plain_column_index',
+        'plainColumnIndex',
         `Existing SQLite index '${idx.objectName}' has no expression key columns`,
       );
     }
@@ -240,7 +240,7 @@ export const verifySqliteDdl = async (
       extraChecks: () => {
         if (row && !row.hasExpressions) {
           diagnostics.push({
-            code: 'plain_column_index',
+            code: 'plainColumnIndex',
             kind: 'expressionIndex',
             name: idx.objectName,
             table: idx.table,

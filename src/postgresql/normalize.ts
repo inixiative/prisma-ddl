@@ -110,14 +110,14 @@ const normalizePostgresExpressionIndex = (
   const method = idx.method ?? 'btree';
   if (!POSTGRES_INDEX_METHODS.has(method)) {
     throw new DdlError(
-      'invalid_definition',
+      'invalidDefinition',
       `tables.${table}.expressionIndexes.${key}: unsupported method '${String(method)}'`,
     );
   }
   const unique = idx.unique ?? false;
   if (unique && method !== 'btree') {
     throw new DdlError(
-      'invalid_definition',
+      'invalidDefinition',
       `tables.${table}.expressionIndexes.${key}: PostgreSQL supports unique indexes only with method 'btree' (got '${method}')`,
     );
   }
@@ -177,13 +177,13 @@ const normalizePostgresExclusion = (
   const method = excl.method ?? 'gist';
   if (!POSTGRES_EXCLUSION_METHODS.has(method)) {
     throw new DdlError(
-      'invalid_definition',
+      'invalidDefinition',
       `tables.${table}.exclusionConstraints.${key}: unsupported method '${String(method)}'`,
     );
   }
   if (!Array.isArray(excl.elements) || excl.elements.length === 0) {
     throw new DdlError(
-      'invalid_definition',
+      'invalidDefinition',
       `tables.${table}.exclusionConstraints.${key}: elements must be a non-empty array`,
     );
   }
@@ -246,7 +246,7 @@ const normalizePostgresImmutable = (
       );
       if (allowTruncate && operations.includes('truncate')) {
         throw new DdlError(
-          'invalid_definition',
+          'invalidDefinition',
           `tables.${table}.immutable: cannot combine allowTruncate: true with allowWhenSetting.operations containing 'truncate'`,
         );
       }

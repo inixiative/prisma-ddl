@@ -81,7 +81,7 @@ const installMysqlExpressionIndex = async (
       msg.includes('Functional index on a column is not supported')
     ) {
       throw new DdlError(
-        'plain_column_index',
+        'plainColumnIndex',
         `Expression index '${idx.table}.${idx.key}' (${idx.expression}) targets a plain column in MySQL. Declare plain-column indexes in schema.prisma.`,
       );
     }
@@ -97,7 +97,7 @@ const installMysqlExpressionIndex = async (
   if (!hasExpressions) {
     await connection.execute(renderMysqlIndexDropSql(idx.table, idx.objectName, schema));
     throw new DdlError(
-      'plain_column_index',
+      'plainColumnIndex',
       `Expression index '${idx.table}.${idx.key}' (${idx.expression}) folded to a plain-column index in MySQL (STATISTICS.EXPRESSION IS NULL). Declare plain-column indexes in schema.prisma.`,
     );
   }
@@ -153,7 +153,7 @@ export const syncMysqlDdl = async (
     }
     if (!replaceChanged) {
       throw new DdlError(
-        'managed_drift',
+        'managedDrift',
         `Check constraint '${check.objectName}' on '${check.table}' drifted from declaration (pass { replaceChanged: true } to replace)`,
       );
     }
@@ -177,13 +177,13 @@ export const syncMysqlDdl = async (
     );
     if (!marker) {
       throw new DdlError(
-        'unmanaged_conflict',
+        'unmanagedConflict',
         `Index '${idx.objectName}' on '${idx.table}' already exists without prisma-ddl ownership`,
       );
     }
     if (!existing.hasExpressions) {
       throw new DdlError(
-        'plain_column_index',
+        'plainColumnIndex',
         `Existing index '${idx.objectName}' has no functional expression in MySQL`,
       );
     }
@@ -197,7 +197,7 @@ export const syncMysqlDdl = async (
     }
     if (!replaceChanged) {
       throw new DdlError(
-        'managed_drift',
+        'managedDrift',
         `Expression index '${idx.objectName}' on '${idx.table}' drifted from declaration (pass { replaceChanged: true } to replace)`,
       );
     }
@@ -218,7 +218,7 @@ export const syncMysqlDdl = async (
       const triggerMatch = compareMysqlTrigger(existing, spec.namespace, imm, op);
       if (!triggerMatch.tableMatches || !triggerMatch.owned) {
         throw new DdlError(
-          'unmanaged_conflict',
+          'unmanagedConflict',
           `Trigger '${triggerName}' exists on '${existing.tableName}' without matching prisma-ddl ownership`,
         );
       }
@@ -228,7 +228,7 @@ export const syncMysqlDdl = async (
       }
       if (!replaceChanged) {
         throw new DdlError(
-          'managed_drift',
+          'managedDrift',
           `Immutable trigger '${triggerName}' on '${imm.table}' drifted from declaration (pass { replaceChanged: true } to replace)`,
         );
       }

@@ -98,7 +98,7 @@ export const normalizeSqliteInput = (input: SqliteDdlInput): NormalizedSqliteSpe
     if (tableDef.immutable !== undefined) {
       if (tableDef.immutable !== true) {
         throw new DdlError(
-          'unsupported_dialect_feature',
+          'unsupportedDialectFeature',
           `tables.${table}.immutable: SQLite only supports immutable: true (SQLite has no session variables or TRUNCATE statement)`,
         );
       }

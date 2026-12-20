@@ -70,7 +70,7 @@ describe('MySQL 8.4 live integration (real mysqld)', () => {
         AuditLog: {
           immutable: {
             allowWhenVariable: {
-              variable: 'app_allow_audit_purge',
+              variable: 'appAllowAuditPurge',
               operations: ['delete'],
             },
           },
@@ -118,7 +118,7 @@ describe('MySQL 8.4 live integration (real mysqld)', () => {
       ),
     ).rejects.toThrow(/Duplicate entry/);
 
-    // Guarded immutable triggers: block UPDATE and DELETE by default; allow DELETE only when @app_allow_audit_purge = 1
+    // Guarded immutable triggers: block UPDATE and DELETE by default; allow DELETE only when @appAllowAuditPurge = 1
     await conn.execute(`INSERT INTO \`AuditLog\` (\`id\`, \`action\`) VALUES ('a1', 'created')`);
     await expect(
       conn.execute(`UPDATE \`AuditLog\` SET \`action\` = 'tampered' WHERE \`id\` = 'a1'`),
@@ -129,13 +129,13 @@ describe('MySQL 8.4 live integration (real mysqld)', () => {
 
     const dedicated = await pool.getConnection();
     try {
-      await dedicated.query('SET @app_allow_audit_purge = 1');
+      await dedicated.query('SET @appAllowAuditPurge = 1');
       await expect(
         dedicated.query(`UPDATE \`AuditLog\` SET \`action\` = 'tampered' WHERE \`id\` = 'a1'`),
       ).rejects.toThrow(/immutable/);
       await dedicated.query(`DELETE FROM \`AuditLog\` WHERE \`id\` = 'a1'`);
     } finally {
-      await dedicated.query('SET @app_allow_audit_purge = NULL');
+      await dedicated.query('SET @appAllowAuditPurge = NULL');
       dedicated.release();
     }
 
@@ -152,13 +152,13 @@ describe('MySQL 8.4 live integration (real mysqld)', () => {
     });
     await expect(badPlain.sync(conn)).rejects.toThrow(/plain-column index/);
 
-    // NOT ENFORCED check constraint produces `not_enforced` diagnostic and is repaired by sync()
+    // NOT ENFORCED check constraint produces `notEnforced` diagnostic and is repaired by sync()
     await conn.execute(
       `ALTER TABLE \`Invoice\` ALTER CHECK \`ixddl_app_Invoice_nonnegative_amount\` NOT ENFORCED`,
     );
     const notEnforcedRes = await v1.verify(conn);
     expect(notEnforcedRes.ok).toBe(false);
-    expect(notEnforcedRes.diagnostics.map((d) => d.code)).toEqual(['not_enforced']);
+    expect(notEnforcedRes.diagnostics.map((d) => d.code)).toEqual(['notEnforced']);
     const repaired = await v1.sync(conn);
     expect(repaired.repaired).toEqual(['ixddl_app_Invoice_nonnegative_amount']);
     await v1.verifyOrThrow(conn);
@@ -184,17 +184,17 @@ describe('MySQL 8.4 live integration (real mysqld)', () => {
     const drift = await v2.verify(conn);
     expect(drift.ok).toBe(false);
     expect(drift.diagnostics.map((d) => d.code).sort()).toEqual([
-      'catalog_drift',
-      'catalog_drift',
-      'catalog_drift',
-      'spec_drift',
+      'catalogDrift',
+      'catalogDrift',
+      'catalogDrift',
+      'specDrift',
     ]);
     try {
       await v2.sync(conn);
-      expect.unreachable('expected managed_drift');
+      expect.unreachable('expected managedDrift');
     } catch (error) {
       expect(error).toBeInstanceOf(DdlError);
-      expect((error as DdlError).code).toBe('managed_drift');
+      expect((error as DdlError).code).toBe('managedDrift');
     }
     const replaced = await v2.sync(conn, { replaceChanged: true });
     expect(replaced.replaced).toEqual([
@@ -220,7 +220,7 @@ describe('MySQL 8.4 live integration (real mysqld)', () => {
     );
     const weakened = await v2.verify(conn);
     expect(weakened.ok).toBe(false);
-    expect(weakened.diagnostics.map((d) => d.code)).toEqual(['catalog_drift']);
+    expect(weakened.diagnostics.map((d) => d.code)).toEqual(['catalogDrift']);
     await v2.sync(conn, { replaceChanged: true });
     await v2.verifyOrThrow(conn);
 

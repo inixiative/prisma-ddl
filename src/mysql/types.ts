@@ -17,7 +17,7 @@ export type MysqlImmutableOperation = 'update' | 'delete';
 
 export type MysqlImmutableException = {
   /**
-   * MySQL user session variable name (without leading `@`, e.g. `'app_allow_audit_purge'`).
+   * MySQL user session variable name (without leading `@`, e.g. `'appAllowAuditPurge'`).
    * Permits the listed operations when `SET @<variable> = 1` is active on the connection.
    * Guarded immutability (prevents accidental mutations; not a privilege boundary).
    */
@@ -60,7 +60,7 @@ export type MysqlDdlHandle = {
   sync(connection: SqlConnection, options?: SyncOptions): Promise<SyncResult>;
   /** Read-only `information_schema` verification (presence, enforcement, drift, expressions, orphans). */
   verify(connection: SqlConnection): Promise<VerifyResult>;
-  /** Assert `verify()` succeeds or throw `DdlError('verification_failed')`. */
+  /** Assert `verify()` succeeds or throw `DdlError('verificationFailed')`. */
   verifyOrThrow(connection: SqlConnection): Promise<void>;
   /** Drop all objects owned by this namespace. */
   dropManaged(connection: SqlConnection): Promise<readonly string[]>;

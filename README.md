@@ -31,12 +31,12 @@ export const ddl = defineDdl({
   tables: {
     Wallet: {
       checkConstraints: {
-        nonnegative_balance: `"balance" >= 0`,
+        nonnegativeBalance: `"balance" >= 0`,
       },
     },
     Address: {
       expressionIndexes: {
-        geo_gist: {
+        geoGist: {
           method: 'gist',
           expression: `ST_SetSRID(ST_MakePoint(("geo"->>'lng')::double precision, ("geo"->>'lat')::double precision), 4326)`,
         },
@@ -46,8 +46,8 @@ export const ddl = defineDdl({
       immutable: {
         allowTruncate: true, // allow test TRUNCATE while blocking UPDATE/DELETE
         allowWhenSetting: {
-          setting: 'app.allow_audit_purge',
-          operations: ['delete'], // allow DELETE only when SET LOCAL app.allow_audit_purge = 'on'
+          setting: 'app.allowAuditPurge',
+          operations: ['delete'], // allow DELETE only when SET LOCAL app.allowAuditPurge = 'on'
         },
       },
     },

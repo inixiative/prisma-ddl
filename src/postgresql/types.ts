@@ -102,7 +102,7 @@ export type PostgresDdlHandle = {
   sync(connection: SqlConnection, options?: PostgresSyncOptions): Promise<SyncResult>;
   /** Read-only catalog verification (presence, digests, convalidated, indisvalid, tgenabled, orphans). */
   verify(connection: SqlConnection): Promise<VerifyResult>;
-  /** Assert `verify()` succeeds or throw `DdlError('verification_failed')`. */
+  /** Assert `verify()` succeeds or throw `DdlError('verificationFailed')`. */
   verifyOrThrow(connection: SqlConnection): Promise<void>;
   /** Drop all objects owned by this namespace (useful before destructive dev `db push`). */
   dropManaged(connection: SqlConnection): Promise<readonly string[]>;

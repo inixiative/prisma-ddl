@@ -25,7 +25,7 @@ export const renderMysqlExpressionIndexCreateSql = (
   const marker = formatMarker(namespace, 'expressionIndex', idx.key, idx.specDigest);
   if (Buffer.byteLength(marker, 'utf8') > MYSQL_MAX_INDEX_COMMENT_BYTES) {
     throw new DdlError(
-      'invalid_definition',
+      'invalidDefinition',
       `MySQL index comment marker for '${idx.table}.${idx.key}' exceeds ${MYSQL_MAX_INDEX_COMMENT_BYTES} bytes`,
     );
   }

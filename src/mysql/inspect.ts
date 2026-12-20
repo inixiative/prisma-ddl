@@ -66,7 +66,7 @@ export const assertMysqlVersionSupports = (
   const parsed = parseMysqlVersion(version);
   if (!parsed) {
     throw new DdlError(
-      'unsupported_dialect_feature',
+      'unsupportedDialectFeature',
       `Unable to parse MySQL server version '${version}'`,
     );
   }
@@ -74,13 +74,13 @@ export const assertMysqlVersionSupports = (
     const supportsChecks = isVersionAtLeast(parsed, [10, 2, 1]);
     if (needsExpressionIndexes) {
       throw new DdlError(
-        'unsupported_dialect_feature',
+        'unsupportedDialectFeature',
         `MariaDB (${version}) does not support MySQL 8 functional index key parts; use generated columns instead`,
       );
     }
     if (needsChecks && !supportsChecks) {
       throw new DdlError(
-        'unsupported_dialect_feature',
+        'unsupportedDialectFeature',
         `MariaDB (${version}) does not enforce CHECK constraints (requires MariaDB >= 10.2.1)`,
       );
     }
@@ -91,13 +91,13 @@ export const assertMysqlVersionSupports = (
   const supportsExpressionIndexes = isVersionAtLeast(parsed, [8, 0, 13]);
   if (needsChecks && !supportsChecks) {
     throw new DdlError(
-      'unsupported_dialect_feature',
+      'unsupportedDialectFeature',
       `MySQL ${version} does not enforce CHECK constraints (requires MySQL >= 8.0.16)`,
     );
   }
   if (needsExpressionIndexes && !supportsExpressionIndexes) {
     throw new DdlError(
-      'unsupported_dialect_feature',
+      'unsupportedDialectFeature',
       `MySQL ${version} does not support functional key part expression indexes (requires MySQL >= 8.0.13)`,
     );
   }
@@ -151,7 +151,7 @@ export const fetchMysqlCatalog = async (
   const schema = options.explicitSchema ?? (metaRows[0]?.db ? String(metaRows[0].db) : '');
   if (!schema) {
     throw new DdlError(
-      'invalid_definition',
+      'invalidDefinition',
       'MySQL connection has no active DATABASE(); pass schema explicitly in defineDdl({ schema })',
     );
   }

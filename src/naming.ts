@@ -11,7 +11,7 @@ const SAFE_SETTING_NAME = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$
 export const assertNamespace = (value: string): string => {
   if (typeof value !== 'string' || !SAFE_NAMESPACE.test(value)) {
     throw new DdlError(
-      'invalid_definition',
+      'invalidDefinition',
       `Invalid DDL namespace '${String(value)}': must match ${SAFE_NAMESPACE.source} (alphanumeric, no underscores)`,
     );
   }
@@ -20,7 +20,7 @@ export const assertNamespace = (value: string): string => {
 
 export const assertIdentifier = (label: string, value: string): string => {
   if (typeof value !== 'string' || !value.trim() || value.includes('\0')) {
-    throw new DdlError('invalid_definition', `Invalid ${label}: must be a non-empty identifier`);
+    throw new DdlError('invalidDefinition', `Invalid ${label}: must be a non-empty identifier`);
   }
   return value;
 };
@@ -28,7 +28,7 @@ export const assertIdentifier = (label: string, value: string): string => {
 export const assertSimpleSqlName = (label: string, value: string): string => {
   if (typeof value !== 'string' || !SAFE_SQL_IDENTIFIER.test(value)) {
     throw new DdlError(
-      'invalid_definition',
+      'invalidDefinition',
       `Invalid ${label} '${String(value)}': must match ${SAFE_SQL_IDENTIFIER.source}`,
     );
   }
@@ -38,7 +38,7 @@ export const assertSimpleSqlName = (label: string, value: string): string => {
 export const assertOperatorClass = (label: string, value: string): string => {
   if (typeof value !== 'string' || !SAFE_OPERATOR_CLASS.test(value)) {
     throw new DdlError(
-      'invalid_definition',
+      'invalidDefinition',
       `Invalid ${label} '${String(value)}': must match ${SAFE_OPERATOR_CLASS.source}`,
     );
   }
@@ -48,7 +48,7 @@ export const assertOperatorClass = (label: string, value: string): string => {
 export const assertSettingName = (value: string): string => {
   if (typeof value !== 'string' || !SAFE_SETTING_NAME.test(value)) {
     throw new DdlError(
-      'invalid_definition',
+      'invalidDefinition',
       `Invalid session setting name '${String(value)}': must match ${SAFE_SETTING_NAME.source}`,
     );
   }
@@ -57,10 +57,10 @@ export const assertSettingName = (value: string): string => {
 
 export const assertSqlExpression = (label: string, value: string): string => {
   if (typeof value !== 'string' || !value.trim()) {
-    throw new DdlError('invalid_definition', `Invalid ${label}: SQL expression must be non-empty`);
+    throw new DdlError('invalidDefinition', `Invalid ${label}: SQL expression must be non-empty`);
   }
   if (value.includes('\0')) {
-    throw new DdlError('invalid_definition', `Invalid ${label}: SQL expression contains NUL byte`);
+    throw new DdlError('invalidDefinition', `Invalid ${label}: SQL expression contains NUL byte`);
   }
   return value.trim();
 };
@@ -74,7 +74,7 @@ export const assertNoUnknownKeys = (
   for (const key of Object.keys(record)) {
     if (!allowed.has(key)) {
       throw new DdlError(
-        'unsupported_dialect_feature',
+        'unsupportedDialectFeature',
         `${label}: option '${key}' is not supported by the '${dialect}' dialect`,
       );
     }
@@ -137,7 +137,7 @@ export const managedObjectName = (
   const budget = maxBytes - Buffer.byteLength(tail, 'utf8');
   if (budget <= managedPrefix(namespace).length) {
     throw new DdlError(
-      'invalid_definition',
+      'invalidDefinition',
       `Namespace '${namespace}' is too long for ${maxBytes}-byte identifier limit`,
     );
   }
@@ -161,7 +161,7 @@ export const assertUniqueObjectNames = (
     const prior = scopeMap.get(entry.name);
     if (prior) {
       throw new DdlError(
-        'invalid_definition',
+        'invalidDefinition',
         `Duplicate generated DDL object name '${entry.name}' between ${prior} and ${entry.label}`,
       );
     }

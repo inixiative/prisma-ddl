@@ -33,7 +33,7 @@ export const verifyMysqlDdl = async (
     }
     if (!row.enforced) {
       diagnostics.push({
-        code: 'not_enforced',
+        code: 'notEnforced',
         kind: 'check',
         name: check.objectName,
         table: check.table,
@@ -42,7 +42,7 @@ export const verifyMysqlDdl = async (
     }
     if (normalizeMysqlClause(row.clause) !== normalizeMysqlClause(check.expression)) {
       diagnostics.push({
-        code: 'catalog_drift',
+        code: 'catalogDrift',
         kind: 'check',
         name: check.objectName,
         table: check.table,
@@ -65,7 +65,7 @@ export const verifyMysqlDdl = async (
     }
     if (!row.hasExpressions) {
       diagnostics.push({
-        code: 'plain_column_index',
+        code: 'plainColumnIndex',
         kind: 'expressionIndex',
         name: idx.objectName,
         table: idx.table,
@@ -75,7 +75,7 @@ export const verifyMysqlDdl = async (
     const marker = parseOwnedMarker(row.name, row.comment, spec.namespace, 'expressionIndex');
     if (!marker) {
       diagnostics.push({
-        code: 'unmanaged_conflict',
+        code: 'unmanagedConflict',
         kind: 'expressionIndex',
         name: idx.objectName,
         table: idx.table,
@@ -85,7 +85,7 @@ export const verifyMysqlDdl = async (
     }
     if (marker.specDigest !== idx.specDigest || row.isUnique !== idx.unique) {
       diagnostics.push({
-        code: 'spec_drift',
+        code: 'specDrift',
         kind: 'expressionIndex',
         name: idx.objectName,
         table: idx.table,
@@ -93,7 +93,7 @@ export const verifyMysqlDdl = async (
       });
     } else if (!matchesMysqlIndexKeyParts(row, idx)) {
       diagnostics.push({
-        code: 'catalog_drift',
+        code: 'catalogDrift',
         kind: 'expressionIndex',
         name: idx.objectName,
         table: idx.table,
@@ -119,7 +119,7 @@ export const verifyMysqlDdl = async (
       const triggerMatch = compareMysqlTrigger(row, spec.namespace, imm, op);
       if (!triggerMatch.tableMatches || !triggerMatch.owned) {
         diagnostics.push({
-          code: 'unmanaged_conflict',
+          code: 'unmanagedConflict',
           kind: 'immutable',
           name: triggerName,
           table: imm.table,
@@ -127,7 +127,7 @@ export const verifyMysqlDdl = async (
         });
       } else if (!triggerMatch.matches) {
         diagnostics.push({
-          code: 'catalog_drift',
+          code: 'catalogDrift',
           kind: 'immutable',
           name: triggerName,
           table: imm.table,

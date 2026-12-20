@@ -64,7 +64,7 @@ export const makeVerifyOrThrow =
     const result = await verify(connection);
     if (!result.ok) {
       const summary = result.diagnostics.map((d) => `[${d.code}] ${d.message}`).join('\n');
-      throw new DdlError('verification_failed', `DDL verification failed:\n${summary}`);
+      throw new DdlError('verificationFailed', `DDL verification failed:\n${summary}`);
     }
   };
 
@@ -92,19 +92,19 @@ export const makeSpecRegistry = <
       const prevSpec = store.get(previous);
       if (!prevSpec) {
         throw new DdlError(
-          'invalid_definition',
+          'invalidDefinition',
           `previous handle was not created by ${dialect} defineDdl()`,
         );
       }
       if (prevSpec.namespace !== current.namespace) {
         throw new DdlError(
-          'invalid_definition',
+          'invalidDefinition',
           `previous handle namespace '${prevSpec.namespace}' does not match current namespace '${current.namespace}'`,
         );
       }
       if (prevSpec.schema !== current.schema) {
         throw new DdlError(
-          'invalid_definition',
+          'invalidDefinition',
           `previous handle schema '${prevSpec.schema ?? ''}' does not match current schema '${current.schema ?? ''}'`,
         );
       }
@@ -166,11 +166,11 @@ export const normalizeImmutableOperations = <Operation extends string>(
   allowed: ReadonlySet<Operation>,
 ): readonly Operation[] => {
   if (!Array.isArray(operations) || operations.length === 0) {
-    throw new DdlError('invalid_definition', `${label} must be a non-empty array`);
+    throw new DdlError('invalidDefinition', `${label} must be a non-empty array`);
   }
   for (const op of operations) {
     if (!allowed.has(op)) {
-      throw new DdlError('invalid_definition', `${label}: unknown operation '${String(op)}'`);
+      throw new DdlError('invalidDefinition', `${label}: unknown operation '${String(op)}'`);
     }
   }
   return [...new Set(operations)].sort() as Operation[];

@@ -152,14 +152,14 @@ describe('naming, bounds, quoting, and markers', () => {
     // MySQL trigger marker extractor ONLY matches leading BEGIN /* ... */ comment, never string data
     expect(
       extractMysqlTriggerMarker(
-        `BEGIN SET @note = '/* prisma-ddl:v1:app:immutable:immutable_update:0123456789abcdef */'; END`,
+        `BEGIN SET @note = '/* prisma-ddl:v1:app:immutable:immutableUpdate:0123456789abcdef */'; END`,
       ),
     ).toBeUndefined();
     expect(
       extractMysqlTriggerMarker(
-        `BEGIN /* prisma-ddl:v1:app:immutable:immutable_update:0123456789abcdef */ SIGNAL SQLSTATE '45000'; END`,
+        `BEGIN /* prisma-ddl:v1:app:immutable:immutableUpdate:0123456789abcdef */ SIGNAL SQLSTATE '45000'; END`,
       ),
-    ).toBe('prisma-ddl:v1:app:immutable:immutable_update:0123456789abcdef');
+    ).toBe('prisma-ddl:v1:app:immutable:immutableUpdate:0123456789abcdef');
   });
 
   test('normalizeMysqlClause handles MySQL canonicalization without corrupting string literals', () => {
@@ -282,7 +282,7 @@ describe('define-time validation & cross-dialect feature rejection', () => {
             immutable: {
               allowTruncate: true,
               allowWhenSetting: {
-                setting: 'app.allow_purge',
+                setting: 'app.allowPurge',
                 operations: ['truncate'],
               },
             },

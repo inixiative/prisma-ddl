@@ -81,7 +81,7 @@ const installPostgresExpressionIndex = async (
   if (!hasExpressions) {
     await connection.execute(renderPostgresIndexDropSql(spec.schema, idx.objectName, concurrent));
     throw new DdlError(
-      'plain_column_index',
+      'plainColumnIndex',
       `Expression index '${idx.table}.${idx.key}' (${idx.expression}) folded to a plain-column index (pg_index.indexprs IS NULL). Declare plain-column indexes in schema.prisma.`,
     );
   }
@@ -108,7 +108,7 @@ const assertOwnedOrAbsentFunction = (
     !parseOwnedMarker(existingFn.name, existingFn.comment, namespace, 'immutable')
   ) {
     throw new DdlError(
-      'unmanaged_conflict',
+      'unmanagedConflict',
       `Function '${functionName}' already exists without prisma-ddl ownership`,
     );
   }
@@ -154,7 +154,7 @@ const reconcileOwnedPostgresObject = async (params: {
   const marker = parseOwnedMarker(name, existing.comment, namespace, kind);
   if (!marker) {
     throw new DdlError(
-      'unmanaged_conflict',
+      'unmanagedConflict',
       `${params.label} '${name}' already exists without prisma-ddl ownership`,
     );
   }
@@ -172,7 +172,7 @@ const reconcileOwnedPostgresObject = async (params: {
   }
   if (!replaceChanged) {
     throw new DdlError(
-      'managed_drift',
+      'managedDrift',
       `${params.label} '${name}' drifted from declaration (pass { replaceChanged: true } to replace)`,
     );
   }
@@ -242,7 +242,7 @@ export const syncPostgresDdl = async (
     const existing = indexed.indexes.get(idx.objectName);
     if (existing && existing.tableName !== idx.table) {
       throw new DdlError(
-        'unmanaged_conflict',
+        'unmanagedConflict',
         `Index '${idx.objectName}' already exists on different table '${existing.tableName}'`,
       );
     }
@@ -253,7 +253,7 @@ export const syncPostgresDdl = async (
         !parseOwnedMarker(existing.name, existing.comment, spec.namespace, 'expressionIndex')
       ) {
         throw new DdlError(
-          'unmanaged_conflict',
+          'unmanagedConflict',
           `Invalid index '${idx.objectName}' on '${idx.table}' exists without prisma-ddl ownership`,
         );
       }
@@ -264,7 +264,7 @@ export const syncPostgresDdl = async (
     }
     if (existing && !existing.hasExpressions) {
       throw new DdlError(
-        'plain_column_index',
+        'plainColumnIndex',
         `Existing index '${idx.objectName}' has no expression columns (pg_index.indexprs IS NULL)`,
       );
     }

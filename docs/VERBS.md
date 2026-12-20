@@ -29,8 +29,8 @@ Subpath entry points:
 | --- | --- | --- | --- |
 | install extensions | `ensureExtensions` | PostgreSQL | Runs `CREATE EXTENSION IF NOT EXISTS` for declared extensions before `prisma db push`. |
 | reconcile managed DDL | `sync` | All | Reconciles declared objects against a live database (creating missing, repairing invalid/unvalidated, optionally replacing drifted or pruning orphans). |
-| verify managed DDL | `verify` | All | Read-only catalog verification returning structured diagnostics (`missing`, `spec_drift`, `catalog_drift`, `unvalidated`, `not_enforced`, `invalid_index`, `plain_column_index`, `disabled_trigger`, `unmanaged_conflict`, `orphan`). |
-| verify or throw | `verifyOrThrow` | All | Calls `verify()` and throws `DdlError('verification_failed')` on any diagnostic. |
+| verify managed DDL | `verify` | All | Read-only catalog verification returning structured diagnostics (`missing`, `specDrift`, `catalogDrift`, `unvalidated`, `notEnforced`, `invalidIndex`, `plainColumnIndex`, `disabledTrigger`, `unmanagedConflict`, `orphan`). |
+| verify or throw | `verifyOrThrow` | All | Calls `verify()` and throws `DdlError('verificationFailed')` on any diagnostic. |
 | drop managed DDL | `dropManaged` | All | Drops all database objects owned by this namespace (never drops PostgreSQL extensions). |
 | pre-build concurrent Prisma indexes | `prebuildConcurrentPrismaIndexes` | PostgreSQL | Builds `IF NOT EXISTS` Prisma-native indexes on pre-existing tables `CONCURRENTLY` outside transactions before `prisma migrate deploy`. |
 | render migration parts | `migrationSqlParts` | All | Renders `before` (extensions + drops) / `after` (creates) SQL delta from `previous` (or full baseline when `previous` is `null`). |

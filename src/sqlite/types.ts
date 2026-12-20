@@ -40,7 +40,7 @@ export type SqliteDdlHandle = {
   sync(connection: SqlConnection, options?: SyncOptions): Promise<SyncResult>;
   /** Read-only `sqlite_master` + `PRAGMA index_xinfo` verification. */
   verify(connection: SqlConnection): Promise<VerifyResult>;
-  /** Assert `verify()` succeeds or throw `DdlError('verification_failed')`. */
+  /** Assert `verify()` succeeds or throw `DdlError('verificationFailed')`. */
   verifyOrThrow(connection: SqlConnection): Promise<void>;
   /** Drop all objects owned by this namespace. */
   dropManaged(connection: SqlConnection): Promise<readonly string[]>;

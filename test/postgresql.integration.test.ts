@@ -135,7 +135,7 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
     if (workDir) rmSync(workDir, { recursive: true, force: true });
   });
 
-  test('full db push lifecycle: extensions, staged checks, expressionIndexes, exclusions, guarded immutable, LANGUAGE internal trigger coexistence, search_path immunity, real catalog_drift, NOT VALID recovery, and zero Prisma drift', async () => {
+  test('full db push lifecycle: extensions, staged checks, expressionIndexes, exclusions, guarded immutable, LANGUAGE internal trigger coexistence, search_path immunity, real catalogDrift, NOT VALID recovery, and zero Prisma drift', async () => {
     const conn = createPostgresConnection(pushPool);
     const pushUrl = dbUrlFor(ADMIN_URL, pushDbName);
 
@@ -173,7 +173,7 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
           immutable: {
             allowTruncate: true,
             allowWhenSetting: {
-              setting: 'app.allow_audit_purge',
+              setting: 'app.allowAuditPurge',
               operations: ['delete'],
             },
           },
@@ -197,7 +197,7 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
     expect(sync1.replaced).toEqual([]);
     await v1.verifyOrThrow(conn);
 
-    // Verify search_path changes do NOT trigger false catalog_drift AND caller search_path is restored inside an explicit transaction
+    // Verify search_path changes do NOT trigger false catalogDrift AND caller search_path is restored inside an explicit transaction
     const spClient = await pushPool.connect();
     try {
       await spClient.query('BEGIN');
@@ -285,14 +285,14 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
     const client = await pushPool.connect();
     try {
       await client.query('BEGIN');
-      await client.query(`SET LOCAL app.allow_audit_purge = 'on'`);
+      await client.query(`SET LOCAL app.allowAuditPurge = 'on'`);
       await expect(
         client.query(`UPDATE "AuditLog" SET "action" = 'tampered' WHERE "id" = 'a1'`),
       ).rejects.toThrow(/immutable/);
       await client.query('ROLLBACK');
 
       await client.query('BEGIN');
-      await client.query(`SET LOCAL app.allow_audit_purge = 'on'`);
+      await client.query(`SET LOCAL app.allowAuditPurge = 'on'`);
       await client.query(`DELETE FROM "AuditLog" WHERE "id" = 'a1'`);
       await client.query('COMMIT');
     } finally {
@@ -301,35 +301,35 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
     await conn.execute(`INSERT INTO "AuditLog" ("id", "action") VALUES ('a2', 'login')`);
     await conn.execute(`TRUNCATE TABLE "AuditLog"`);
 
-    // 8. Disabling trigger is caught as disabled_trigger; out-of-band WHEN (false) trigger edit is caught as catalog_drift!
+    // 8. Disabling trigger is caught as disabledTrigger; out-of-band WHEN (false) trigger edit is caught as catalogDrift!
     await conn.execute(
       `ALTER TABLE "public"."AuditLog" DISABLE TRIGGER "ixddl_tmpl_AuditLog_immutable_trg"`,
     );
     const disabledCheck = await v1.verify(conn);
     expect(disabledCheck.ok).toBe(false);
-    expect(disabledCheck.diagnostics.map((d) => d.code)).toContain('disabled_trigger');
+    expect(disabledCheck.diagnostics.map((d) => d.code)).toContain('disabledTrigger');
     await conn.execute(
       `ALTER TABLE "public"."AuditLog" ENABLE TRIGGER "ixddl_tmpl_AuditLog_immutable_trg"`,
     );
     await v1.verifyOrThrow(conn);
 
-    // Out-of-band CREATE OR REPLACE TRIGGER ... WHEN (false) preserves comment in PG — must be caught as catalog_drift!
+    // Out-of-band CREATE OR REPLACE TRIGGER ... WHEN (false) preserves comment in PG — must be caught as catalogDrift!
     await conn.execute(
       `CREATE OR REPLACE TRIGGER "ixddl_tmpl_AuditLog_immutable_trg" BEFORE UPDATE OR DELETE ON "public"."AuditLog" FOR EACH STATEMENT WHEN (false) EXECUTE FUNCTION "public"."ixddl_tmpl_AuditLog_immutable_fn"()`,
     );
     const whenFalseDrift = await v1.verify(conn);
     expect(whenFalseDrift.ok).toBe(false);
-    expect(whenFalseDrift.diagnostics.map((d) => d.code)).toEqual(['catalog_drift']);
+    expect(whenFalseDrift.diagnostics.map((d) => d.code)).toEqual(['catalogDrift']);
     await v1.sync(conn, { replaceChanged: true });
     await v1.verifyOrThrow(conn);
 
-    // Out-of-band ALTER FUNCTION ... SET app.allow_audit_purge = 'on' (pg_proc.proconfig bypass) must be caught as catalog_drift!
+    // Out-of-band ALTER FUNCTION ... SET app.allowAuditPurge = 'on' (pg_proc.proconfig bypass) must be caught as catalogDrift!
     await conn.execute(
-      `ALTER FUNCTION "public"."ixddl_tmpl_AuditLog_immutable_fn"() SET app.allow_audit_purge = 'on'`,
+      `ALTER FUNCTION "public"."ixddl_tmpl_AuditLog_immutable_fn"() SET app.allowAuditPurge = 'on'`,
     );
     const proconfigDrift = await v1.verify(conn);
     expect(proconfigDrift.ok).toBe(false);
-    expect(proconfigDrift.diagnostics.map((d) => d.code)).toEqual(['catalog_drift']);
+    expect(proconfigDrift.diagnostics.map((d) => d.code)).toEqual(['catalogDrift']);
     await v1.sync(conn, { replaceChanged: true });
     await v1.verifyOrThrow(conn);
 
@@ -368,7 +368,7 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
     await stagedDdl.verifyOrThrow(conn);
     await stagedDdl.dropManaged(conn);
 
-    // 10. Strict immutable: true drift throws DdlError('managed_drift') until replaceChanged: true
+    // 10. Strict immutable: true drift throws DdlError('managedDrift') until replaceChanged: true
     const vStrict = defineDdl({
       namespace: 'tmpl',
       extensions: ['pg_trgm', 'btree_gist'],
@@ -404,13 +404,13 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
     });
     const strictDrift = await vStrict.verify(conn);
     expect(strictDrift.ok).toBe(false);
-    expect(strictDrift.diagnostics.map((d) => d.code)).toEqual(['spec_drift']);
+    expect(strictDrift.diagnostics.map((d) => d.code)).toEqual(['specDrift']);
     try {
       await vStrict.sync(conn);
-      expect.unreachable('expected managed_drift');
+      expect.unreachable('expected managedDrift');
     } catch (error) {
       expect(error).toBeInstanceOf(DdlError);
-      expect((error as DdlError).code).toBe('managed_drift');
+      expect((error as DdlError).code).toBe('managedDrift');
     }
     const replaced = await vStrict.sync(conn, { replaceChanged: true });
     expect(replaced.replaced).toEqual(['ixddl_tmpl_AuditLog_immutable_trg']);
@@ -439,7 +439,7 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
     });
     await expect(conflictSpec.sync(conn)).rejects.toThrow(/without prisma-ddl ownership/);
 
-    // 13. Real out-of-band catalog_drift test: copy old marker onto tampered check constraint
+    // 13. Real out-of-band catalogDrift test: copy old marker onto tampered check constraint
     const [oldCommentRow] = await conn.query<{ comment: string }>(
       `SELECT obj_description(c.oid, 'pg_constraint') AS comment
        FROM pg_constraint c
@@ -457,7 +457,7 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
     );
     const verifyCatalogDrift = await vStrict.verify(conn);
     expect(verifyCatalogDrift.ok).toBe(false);
-    expect(verifyCatalogDrift.diagnostics.map((d) => d.code)).toEqual(['catalog_drift']);
+    expect(verifyCatalogDrift.diagnostics.map((d) => d.code)).toEqual(['catalogDrift']);
 
     // 14. Orphan detection + explicit prune (preserves extensions and unmanaged objects!)
     const emptySpec = defineDdl({

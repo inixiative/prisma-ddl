@@ -91,7 +91,7 @@ describe('SQLite live integration (bun:sqlite)', () => {
     ).toThrow(/immutable/);
     expect(() => sqlite.exec(`DELETE FROM "AuditLog" WHERE "id" = 'a1'`)).toThrow(/immutable/);
 
-    // Drift detection returns DdlError('managed_drift') when !replaceChanged
+    // Drift detection returns DdlError('managedDrift') when !replaceChanged
     const v2 = defineDdl({
       namespace: 'app',
       tables: {
@@ -111,13 +111,13 @@ describe('SQLite live integration (bun:sqlite)', () => {
     });
     const drift = await v2.verify(conn);
     expect(drift.ok).toBe(false);
-    expect(drift.diagnostics.map((d) => d.code)).toEqual(['catalog_drift']);
+    expect(drift.diagnostics.map((d) => d.code)).toEqual(['catalogDrift']);
     try {
       await v2.sync(conn);
-      expect.unreachable('expected managed_drift error');
+      expect.unreachable('expected managedDrift error');
     } catch (error) {
       expect(error).toBeInstanceOf(DdlError);
-      expect((error as DdlError).code).toBe('managed_drift');
+      expect((error as DdlError).code).toBe('managedDrift');
     }
     const replaced = await v2.sync(conn, { replaceChanged: true });
     expect(replaced.replaced).toEqual(['ixddl_app_User_email_lower']);
@@ -147,7 +147,7 @@ describe('SQLite live integration (bun:sqlite)', () => {
     await literalA.sync(conn);
     const litVerify = await literalB.verify(conn);
     expect(litVerify.ok).toBe(false);
-    expect(litVerify.diagnostics.map((d) => d.code)).toEqual(['catalog_drift']);
+    expect(litVerify.diagnostics.map((d) => d.code)).toEqual(['catalogDrift']);
     await literalA.dropManaged(conn);
 
     // Orphan detection + explicit prune

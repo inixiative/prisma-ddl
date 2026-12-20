@@ -1,10 +1,10 @@
 export type DdlErrorCode =
-  | 'invalid_definition'
-  | 'unsupported_dialect_feature'
-  | 'plain_column_index'
-  | 'unmanaged_conflict'
-  | 'managed_drift'
-  | 'verification_failed';
+  | 'invalidDefinition'
+  | 'unsupportedDialectFeature'
+  | 'plainColumnIndex'
+  | 'unmanagedConflict'
+  | 'managedDrift'
+  | 'verificationFailed';
 
 const DDL_ERROR_BRAND = Symbol.for('@inixiative/prisma-ddl/DdlError@1');
 

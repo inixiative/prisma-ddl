@@ -35,7 +35,7 @@ const verifyOwnedPostgresObject = (params: {
   const marker = parseOwnedMarker(name, row.comment, namespace, kind);
   if (!marker) {
     diagnostics.push({
-      code: 'unmanaged_conflict',
+      code: 'unmanagedConflict',
       kind,
       name,
       table,
@@ -45,7 +45,7 @@ const verifyOwnedPostgresObject = (params: {
   }
   if (marker.specDigest !== expectedSpecDigest) {
     diagnostics.push({
-      code: 'spec_drift',
+      code: 'specDrift',
       kind,
       name,
       table,
@@ -53,7 +53,7 @@ const verifyOwnedPostgresObject = (params: {
     });
   } else if (marker.catalogDigest !== postgresCatalogDigest(row.definition)) {
     diagnostics.push({
-      code: 'catalog_drift',
+      code: 'catalogDrift',
       kind,
       name,
       table,
@@ -121,7 +121,7 @@ export const verifyPostgresDdl = async (
       extraChecks: () => {
         if (row && !row.isValid) {
           diagnostics.push({
-            code: 'invalid_index',
+            code: 'invalidIndex',
             kind: 'expressionIndex',
             name: idx.objectName,
             table: idx.table,
@@ -130,7 +130,7 @@ export const verifyPostgresDdl = async (
         }
         if (row && !row.hasExpressions) {
           diagnostics.push({
-            code: 'plain_column_index',
+            code: 'plainColumnIndex',
             kind: 'expressionIndex',
             name: idx.objectName,
             table: idx.table,
@@ -170,7 +170,7 @@ export const verifyPostgresDdl = async (
       extraChecks: () => {
         if (row && !isEnabledTriggerMode(row.enabled)) {
           diagnostics.push({
-            code: 'disabled_trigger',
+            code: 'disabledTrigger',
             kind: 'immutable',
             name: imm.triggerName,
             table: imm.table,
@@ -182,7 +182,7 @@ export const verifyPostgresDdl = async (
           (!fnRow || !parseOwnedMarker(fnRow.name, fnRow.comment, spec.namespace, 'immutable'))
         ) {
           diagnostics.push({
-            code: 'unmanaged_conflict',
+            code: 'unmanagedConflict',
             kind: 'immutable',
             name: imm.functionName,
             table: imm.table,

@@ -42,18 +42,18 @@ const configHolder = (): ConfigHolder => {
 const validatePatch = (patch: Partial<PostgresExecutionConfig>): void => {
   for (const key of Object.keys(patch)) {
     if (!CONFIG_KEYS.has(key)) {
-      throw new DdlError('invalid_definition', `configureDdl: unknown option '${key}'`);
+      throw new DdlError('invalidDefinition', `configureDdl: unknown option '${key}'`);
     }
   }
   if (patch.concurrentIndexes !== undefined && typeof patch.concurrentIndexes !== 'boolean') {
-    throw new DdlError('invalid_definition', 'configureDdl: concurrentIndexes must be a boolean');
+    throw new DdlError('invalidDefinition', 'configureDdl: concurrentIndexes must be a boolean');
   }
   if (
     patch.stagedCheckValidation !== undefined &&
     typeof patch.stagedCheckValidation !== 'boolean'
   ) {
     throw new DdlError(
-      'invalid_definition',
+      'invalidDefinition',
       'configureDdl: stagedCheckValidation must be a boolean',
     );
   }
@@ -95,7 +95,7 @@ export const withDdlConfig = <Result>(
       typeof (result as { then?: unknown }).then === 'function'
     ) {
       throw new DdlError(
-        'invalid_definition',
+        'invalidDefinition',
         'withDdlConfig() only supports synchronous callbacks; pass per-call options to async methods instead',
       );
     }

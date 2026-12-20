@@ -82,7 +82,7 @@ export const prebuildPostgresConcurrentPrismaIndexes = async (
         if (existingIndex) {
           if (!isCompatibleIndexDefinition(existingIndex, idx.statement, targetSchema)) {
             throw new DdlError(
-              'unmanaged_conflict',
+              'unmanagedConflict',
               `Existing index '${idx.indexName}' on '${existingIndex.tableName}' (${existingIndex.definition}) conflicts with pending migration index '${idx.statement}'`,
             );
           }
@@ -93,13 +93,13 @@ export const prebuildPostgresConcurrentPrismaIndexes = async (
               idx.tableAlteredInSameSql)
           ) {
             throw new DdlError(
-              'unmanaged_conflict',
+              'unmanagedConflict',
               `Existing invalid index '${idx.indexName}' on '${existingIndex.tableName}' cannot be skipped by IF NOT EXISTS while table is altered in pending migrations`,
             );
           }
         } else if (state.relationNames.has(idx.indexName)) {
           throw new DdlError(
-            'unmanaged_conflict',
+            'unmanagedConflict',
             `Existing relation '${idx.indexName}' in schema '${targetSchema}' conflicts with pending migration index '${idx.statement}'`,
           );
         }
@@ -136,7 +136,7 @@ export const prebuildPostgresConcurrentPrismaIndexes = async (
           !isCompatibleIndexDefinition(verified, idx.statement, targetSchema)
         ) {
           throw new DdlError(
-            'unmanaged_conflict',
+            'unmanagedConflict',
             `Repaired index '${idx.indexName}' in schema '${targetSchema}' does not match pending migration index '${idx.statement}'`,
           );
         }
@@ -152,7 +152,7 @@ export const prebuildPostgresConcurrentPrismaIndexes = async (
         !isCompatibleIndexDefinition(verified, idx.statement, targetSchema)
       ) {
         throw new DdlError(
-          'unmanaged_conflict',
+          'unmanagedConflict',
           `Index '${idx.indexName}' in schema '${targetSchema}' was not created with expected definition '${idx.statement}'`,
         );
       }
