@@ -1,0 +1,4 @@
+{
+  "extends": "@inixiative/config/tsconfig/node.json",
+  "exclude": ["dist"]
+}

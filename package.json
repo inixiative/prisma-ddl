@@ -1,0 +1,107 @@
+{
+  "name": "@inixiative/prisma-ddl",
+  "version": "0.1.0",
+  "description": "Dialect-aware declarative SQL DDL companion for Prisma 7: extensions, check constraints, expression indexes, exclusion constraints, guarded immutable tables, and concurrent index builds across db push and migrations",
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "test": "bun run build && bun test --timeout 60000",
+    "typecheck": "tsc -p tsconfig.check.json --noEmit",
+    "lint": "biome check .",
+    "format": "biome format --write .",
+    "check:all": "bun run typecheck && bun run lint && bun run build && bun test --timeout 60000",
+    "check": "inixiative-config bounded -- bun run check:all",
+    "prepare": "if git rev-parse --git-dir >/dev/null 2>&1; then root=\"$(dirname \"$(git rev-parse --path-format=absolute --git-common-dir)\")\"; if [ -x \"$root/node_modules/.bin/lefthook\" ]; then (cd \"$root\" && ./node_modules/.bin/lefthook install); fi; fi && if git rev-parse --git-dir >/dev/null 2>&1 && [ -x node_modules/.bin/inixiative-config ]; then bun ./node_modules/.bin/inixiative-config standards; fi",
+    "prepublishOnly": "bun run check"
+  },
+  "keywords": [
+    "prisma",
+    "prisma-7",
+    "ddl",
+    "postgres",
+    "postgresql",
+    "mysql",
+    "sqlite",
+    "check-constraint",
+    "expression-index",
+    "gin",
+    "gist",
+    "pg_trgm",
+    "concurrently",
+    "typescript"
+  ],
+  "author": "Aron Greenspan",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/inixiative/prisma-ddl.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./postgresql": {
+      "import": {
+        "types": "./dist/postgresql/index.d.ts",
+        "default": "./dist/postgresql/index.js"
+      },
+      "require": {
+        "types": "./dist/postgresql/index.d.cts",
+        "default": "./dist/postgresql/index.cjs"
+      }
+    },
+    "./mysql": {
+      "import": {
+        "types": "./dist/mysql/index.d.ts",
+        "default": "./dist/mysql/index.js"
+      },
+      "require": {
+        "types": "./dist/mysql/index.d.cts",
+        "default": "./dist/mysql/index.cjs"
+      }
+    },
+    "./sqlite": {
+      "import": {
+        "types": "./dist/sqlite/index.d.ts",
+        "default": "./dist/sqlite/index.js"
+      },
+      "require": {
+        "types": "./dist/sqlite/index.d.cts",
+        "default": "./dist/sqlite/index.cjs"
+      }
+    }
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.5.2",
+    "@inixiative/config": "^0.5.273",
+    "@types/bun": "1.4.4",
+    "@types/node": "^25.3.5",
+    "lefthook": "2.1.9",
+    "mysql-memory-server": "1.17.0",
+    "mysql2": "^3.16.0",
+    "pg": "^8.16.3",
+    "@types/pg": "^8.15.5",
+    "prisma": "7.10.1",
+    "tsup": "8.5.1",
+    "typescript": "6.0.3"
+  },
+  "packageManager": "bun@1.4.4"
+}

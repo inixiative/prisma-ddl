@@ -1,0 +1,236 @@
+import { Database } from 'bun:sqlite';
+import { describe, expect, test } from 'bun:test';
+import { DdlError, defineDdl, type SqlConnection } from '../src/sqlite/index';
+import { splitSqlStatements } from '../src/sqlLex';
+
+const createSqliteConnection = (sqlite: Database): SqlConnection => ({
+  query: async <Row extends Record<string, unknown>>(sql: string): Promise<Row[]> =>
+    sqlite.query(sql).all() as Row[],
+  execute: async (sql: string): Promise<void> => {
+    sqlite.exec(sql);
+  },
+});
+
+const createBaseSchema = (sqlite: Database) => {
+  sqlite.exec(`
+    CREATE TABLE "User" (
+      "id" TEXT PRIMARY KEY,
+      "email" TEXT NOT NULL,
+      "tag" TEXT,
+      "deletedAt" TEXT
+    );
+    CREATE TABLE "AuditLog" (
+      "id" TEXT PRIMARY KEY,
+      "action" TEXT NOT NULL
+    );
+  `);
+};
+
+describe('SQLite live integration (bun:sqlite)', () => {
+  test('sync, verify, unique partial expression index, immutable triggers, drift, replace, prune, and dropManaged', async () => {
+    const sqlite = new Database(':memory:');
+    createBaseSchema(sqlite);
+    const conn = createSqliteConnection(sqlite);
+
+    const v1 = defineDdl({
+      namespace: 'app',
+      tables: {
+        User: {
+          expressionIndexes: {
+            email_lower: {
+              expression: 'lower("email")',
+              unique: true,
+              where: '"deletedAt" IS NULL',
+            },
+          },
+        },
+        AuditLog: {
+          immutable: true,
+        },
+      },
+    });
+
+    // Reject unknown sync options
+    await expect(
+      // @ts-expect-error PostgreSQL-only sync option rejected on SQLite
+      v1.sync(conn, { concurrentIndexes: true }),
+    ).rejects.toThrow(/not supported by the 'sqlite' dialect/);
+
+    const first = await v1.sync(conn);
+    expect(first.created).toEqual([
+      'ixddl_app_User_email_lower',
+      'ixddl_app_AuditLog_immutable_u',
+      'ixddl_app_AuditLog_immutable_d',
+    ]);
+    await v1.verifyOrThrow(conn);
+
+    // Second sync is a complete no-op (even with replaceChanged: true)
+    const second = await v1.sync(conn, { replaceChanged: true });
+    expect(second.created).toEqual([]);
+    expect(second.replaced).toEqual([]);
+    expect(second.unchanged).toHaveLength(3);
+
+    // Unique partial expression index enforces case-insensitive uniqueness on active rows only
+    sqlite.exec(
+      `INSERT INTO "User" ("id", "email", "deletedAt") VALUES ('u1', 'Alice@Example.com', NULL)`,
+    );
+    expect(() =>
+      sqlite.exec(
+        `INSERT INTO "User" ("id", "email", "deletedAt") VALUES ('u2', 'alice@example.com', NULL)`,
+      ),
+    ).toThrow(/UNIQUE/);
+    // Soft-deleted row is allowed by partial WHERE
+    sqlite.exec(
+      `INSERT INTO "User" ("id", "email", "deletedAt") VALUES ('u3', 'alice@example.com', '2026-01-01')`,
+    );
+
+    // Immutable triggers block both UPDATE and DELETE
+    sqlite.exec(`INSERT INTO "AuditLog" ("id", "action") VALUES ('a1', 'login')`);
+    expect(() =>
+      sqlite.exec(`UPDATE "AuditLog" SET "action" = 'tampered' WHERE "id" = 'a1'`),
+    ).toThrow(/immutable/);
+    expect(() => sqlite.exec(`DELETE FROM "AuditLog" WHERE "id" = 'a1'`)).toThrow(/immutable/);
+
+    // Drift detection returns DdlError('managed_drift') when !replaceChanged
+    const v2 = defineDdl({
+      namespace: 'app',
+      tables: {
+        User: {
+          expressionIndexes: {
+            email_lower: {
+              expression: 'lower(trim("email"))',
+              unique: true,
+              where: '"deletedAt" IS NULL',
+            },
+          },
+        },
+        AuditLog: {
+          immutable: true,
+        },
+      },
+    });
+    const drift = await v2.verify(conn);
+    expect(drift.ok).toBe(false);
+    expect(drift.diagnostics.map((d) => d.code)).toEqual(['catalog_drift']);
+    try {
+      await v2.sync(conn);
+      expect.unreachable('expected managed_drift error');
+    } catch (error) {
+      expect(error).toBeInstanceOf(DdlError);
+      expect((error as DdlError).code).toBe('managed_drift');
+    }
+    const replaced = await v2.sync(conn, { replaceChanged: true });
+    expect(replaced.replaced).toEqual(['ixddl_app_User_email_lower']);
+    await v2.verifyOrThrow(conn);
+
+    // Interior whitespace inside string literals is preserved even after a trailing backslash literal
+    const literalA = defineDdl({
+      namespace: 'lit',
+      tables: {
+        User: {
+          expressionIndexes: {
+            tagged: { expression: 'lower("email")', where: `"email" <> '\\' AND "tag" = 'a  b'` },
+          },
+        },
+      },
+    });
+    const literalB = defineDdl({
+      namespace: 'lit',
+      tables: {
+        User: {
+          expressionIndexes: {
+            tagged: { expression: 'lower("email")', where: `"email" <> '\\' AND "tag" = 'a b'` },
+          },
+        },
+      },
+    });
+    await literalA.sync(conn);
+    const litVerify = await literalB.verify(conn);
+    expect(litVerify.ok).toBe(false);
+    expect(litVerify.diagnostics.map((d) => d.code)).toEqual(['catalog_drift']);
+    await literalA.dropManaged(conn);
+
+    // Orphan detection + explicit prune
+    const v3 = defineDdl({ namespace: 'app', tables: {} });
+    const orphanCheck = await v3.verify(conn);
+    expect(orphanCheck.ok).toBe(false);
+    expect(orphanCheck.diagnostics.map((d) => d.code)).toEqual(['orphan', 'orphan', 'orphan']);
+    const pruned = await v3.sync(conn, { prune: true });
+    expect(pruned.pruned).toHaveLength(3);
+    await v3.verifyOrThrow(conn);
+
+    sqlite.close();
+  });
+
+  test('rejects disguised plain-column expression index via PRAGMA index_xinfo', async () => {
+    const sqlite = new Database(':memory:');
+    createBaseSchema(sqlite);
+    const conn = createSqliteConnection(sqlite);
+
+    const bad = defineDdl({
+      namespace: 'app',
+      tables: {
+        User: {
+          expressionIndexes: {
+            plain_col: { expression: '"email"' },
+          },
+        },
+      },
+    });
+
+    await expect(bad.sync(conn)).rejects.toThrow(/plain-column index/);
+    const remaining = await conn.query<{ name: string }>(
+      `SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'ixddl_app_User_plain_col'`,
+    );
+    expect(remaining).toEqual([]);
+    sqlite.close();
+  });
+
+  test('composeMigrationSql replays baseline and re-emits unchanged objects after Prisma RedefineTables', async () => {
+    const sqlite = new Database(':memory:');
+    const conn = createSqliteConnection(sqlite);
+
+    const ddl = defineDdl({
+      namespace: 'app',
+      tables: {
+        User: {
+          expressionIndexes: {
+            email_lower: { expression: 'lower("email")', unique: true },
+          },
+        },
+        AuditLog: { immutable: true },
+      },
+    });
+
+    const prismaDiff = `
+      CREATE TABLE "User" ("id" TEXT PRIMARY KEY, "email" TEXT NOT NULL);
+      CREATE TABLE "AuditLog" ("id" TEXT PRIMARY KEY, "action" TEXT NOT NULL);
+    `;
+    const baseline = ddl.composeMigrationSql(null, prismaDiff);
+    for (const stmt of splitSqlStatements(baseline)) {
+      await conn.execute(stmt.text);
+    }
+    await ddl.verifyOrThrow(conn);
+
+    // Prisma SQLite RedefineTables migration with DEFAULT '\' and lowercase target `"user"` — managed DDL must survive and verify cleanly!
+    const redefineSql = `
+      PRAGMA defer_foreign_keys=ON;
+      CREATE TABLE "new_User" ("id" TEXT PRIMARY KEY, "email" TEXT NOT NULL, "path" TEXT NOT NULL DEFAULT '\\');
+      INSERT INTO "new_User" ("id", "email") SELECT "id", "email" FROM "User";
+      DROP TABLE "uSER";
+      ALTER TABLE "new_User" RENAME TO "user";
+      PRAGMA defer_foreign_keys=OFF;
+    `;
+    const mig2 = ddl.composeMigrationSql(ddl, redefineSql);
+    for (const stmt of splitSqlStatements(mig2)) {
+      await conn.execute(stmt.text);
+    }
+    await ddl.verifyOrThrow(conn);
+    const afterRedefineSync = await ddl.sync(conn);
+    expect(afterRedefineSync.unchanged).toHaveLength(3);
+
+    const dropped = await ddl.dropManaged(conn);
+    expect(dropped).toHaveLength(3);
+    sqlite.close();
+  });
+});
