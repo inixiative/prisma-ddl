@@ -171,9 +171,9 @@ export const verifyPostgresDdl = async (
 
   const declared = declaredPostgresObjects(spec);
   for (const c of catalog.constraints) {
-    const kind = c.constraintType === 'exclusion' ? 'exclusion' : 'check';
+    const kind = c.constraintType;
     if (!parseOwnedMarker(c.name, c.comment, spec.namespace, kind)) continue;
-    if (!declared.constraints.has(c.tableName, c.name)) {
+    if (declared.constraints.entry(c.tableName, c.name) !== kind) {
       diagnostics.push({
         code: 'orphan',
         kind,

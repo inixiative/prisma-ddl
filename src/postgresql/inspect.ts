@@ -39,9 +39,9 @@ export const indexPostgresCatalog = (catalog: PostgresCatalogSnapshot) => ({
 });
 
 export const declaredPostgresObjects = (spec: NormalizedPostgresSpec) => {
-  const constraints = new TableObjectMap<true>();
-  for (const c of spec.checks) constraints.set(c.table, c.objectName, true);
-  for (const e of spec.exclusions) constraints.set(e.table, e.objectName, true);
+  const constraints = new TableObjectMap<PostgresConstraintRow['constraintType']>();
+  for (const c of spec.checks) constraints.set(c.table, c.objectName, 'check');
+  for (const e of spec.exclusions) constraints.set(e.table, e.objectName, 'exclusion');
   const indexes = new Set(spec.expressionIndexes.map((i) => i.objectName));
   return { constraints, indexes };
 };

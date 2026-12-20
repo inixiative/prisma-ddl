@@ -20,32 +20,32 @@ export const POSTGRES_ONLY_SYNC_OPTION_KEYS: ReadonlySet<string> = new Set([
 /** Nested table -> name lookup map (zero NUL-delimited composite string keys). */
 export class TableObjectMap<Value> {
   private readonly byTable = new Map<string, Map<string, Value>>();
-  private readonly caseInsensitiveTable: boolean;
+  private readonly caseInsensitive: boolean;
 
-  constructor(options?: { readonly caseInsensitiveTable?: boolean }) {
-    this.caseInsensitiveTable = options?.caseInsensitiveTable ?? false;
+  constructor(options?: { readonly caseInsensitive?: boolean }) {
+    this.caseInsensitive = options?.caseInsensitive ?? false;
   }
 
-  private normalizeTable(table: string): string {
-    return this.caseInsensitiveTable ? table.toLowerCase() : table;
+  private folded(identifier: string): string {
+    return this.caseInsensitive ? identifier.toLowerCase() : identifier;
   }
 
   set(table: string, name: string, value: Value): void {
-    const key = this.normalizeTable(table);
+    const key = this.folded(table);
     let inner = this.byTable.get(key);
     if (!inner) {
       inner = new Map();
       this.byTable.set(key, inner);
     }
-    inner.set(name, value);
+    inner.set(this.folded(name), value);
   }
 
   entry(table: string, name: string): Value | undefined {
-    return this.byTable.get(this.normalizeTable(table))?.get(name);
+    return this.byTable.get(this.folded(table))?.get(this.folded(name));
   }
 
   has(table: string, name: string): boolean {
-    return this.byTable.get(this.normalizeTable(table))?.has(name) ?? false;
+    return this.byTable.get(this.folded(table))?.has(this.folded(name)) ?? false;
   }
 }
 
@@ -53,7 +53,7 @@ export const indexByTableAndName = <Row>(
   rows: readonly Row[],
   tableOf: (row: Row) => string,
   nameOf: (row: Row) => string,
-  options?: { readonly caseInsensitiveTable?: boolean },
+  options?: { readonly caseInsensitive?: boolean },
 ): TableObjectMap<Row> => {
   const map = new TableObjectMap<Row>(options);
   for (const row of rows) {
@@ -81,7 +81,7 @@ export const previousSpecOf = <
   current: Spec,
   normalize: (definition: Definition) => Spec,
 ): Spec | null => {
-  if (!previous) return null;
+  if (previous === null) return null;
   const previousSpec = normalize(previous);
   for (const field of ['namespace', 'schema'] as const) {
     if (previousSpec[field] === current[field]) continue;

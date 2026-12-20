@@ -314,6 +314,18 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
     await interrupted.verifyOrThrow(conn);
     await interrupted.dropManaged(conn);
 
+    // A key that changes kind keeps its name, so prune has to drop the old object first
+    const slot = (table: object) =>
+      defineDdl({ namespace: 'kind', extensions: ['btree_gist'], tables: { Invoice: table } });
+    const asIndex = slot({ expressionIndexes: { slot: { expression: 'lower("roomId")' } } });
+    const asExclusion = slot({ exclusionConstraints: { slot: { elements: ['"id" WITH ='] } } });
+    const asCheck = slot({ checkConstraints: { slot: '"amount" >= 0' } });
+    for (const ddl of [asIndex, asExclusion, asCheck, asExclusion, asIndex]) {
+      await ddl.sync(conn, { prune: true });
+      await ddl.verifyOrThrow(conn);
+    }
+    await asIndex.dropManaged(conn);
+
     // 13. Real out-of-band catalogDrift test: copy old marker onto tampered check constraint
     const [oldCommentRow] = await conn.query<{ comment: string }>(
       `SELECT obj_description(c.oid, 'pg_constraint') AS comment

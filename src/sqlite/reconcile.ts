@@ -114,6 +114,26 @@ const verifySqliteObject = (params: {
   }
 };
 
+const declaredSqliteIndexes = (spec: NormalizedSqliteSpec): ReadonlySet<string> =>
+  new Set(spec.expressionIndexes.map((idx) => asciiLower(idx.objectName)));
+
+/** Drop what this namespace owns and `spec` does not declare. */
+const dropUndeclaredSqliteDdl = async (
+  connection: SqlConnection,
+  spec: NormalizedSqliteSpec,
+): Promise<readonly string[]> => {
+  const prefix = managedPrefix(spec.namespace);
+  const { indexes } = await fetchSqliteCatalog(connection);
+  const declared = declaredSqliteIndexes(spec);
+  const dropped: string[] = [];
+  for (const idx of indexes) {
+    if (!idx.name.startsWith(prefix) || declared.has(asciiLower(idx.name))) continue;
+    await connection.execute(renderSqliteIndexDropSql(idx.name));
+    dropped.push(idx.name);
+  }
+  return dropped;
+};
+
 export const syncSqliteDdl = async (
   connection: SqlConnection,
   spec: NormalizedSqliteSpec,
@@ -127,21 +147,19 @@ export const syncSqliteDdl = async (
     POSTGRES_ONLY_SYNC_OPTION_KEYS,
   );
   const replaceChanged = options.replaceChanged ?? false;
-  const prune = options.prune ?? false;
-  const prefix = managedPrefix(spec.namespace);
 
+  const pruned = options.prune ? await dropUndeclaredSqliteDdl(connection, spec) : [];
   const catalog = await fetchSqliteCatalog(connection);
   const buckets = {
     created: [] as string[],
     replaced: [] as string[],
     unchanged: [] as string[],
   };
-  const pruned: string[] = [];
 
-  const indexesByName = new Map(catalog.indexes.map((i) => [i.name, i]));
+  const indexesByName = new Map(catalog.indexes.map((i) => [asciiLower(i.name), i]));
 
   for (const idx of spec.expressionIndexes) {
-    const existing = indexesByName.get(idx.objectName);
+    const existing = indexesByName.get(asciiLower(idx.objectName));
     if (
       existing &&
       asciiLower(existing.tableName) === asciiLower(idx.table) &&
@@ -165,16 +183,6 @@ export const syncSqliteDdl = async (
     });
   }
 
-  if (prune) {
-    const declaredIndexes = new Set(spec.expressionIndexes.map((i) => i.objectName));
-    for (const idx of catalog.indexes) {
-      if (idx.name.startsWith(prefix) && !declaredIndexes.has(idx.name)) {
-        await connection.execute(renderSqliteIndexDropSql(idx.name));
-        pruned.push(idx.name);
-      }
-    }
-  }
-
   return {
     created: buckets.created,
     replaced: buckets.replaced,
@@ -192,10 +200,10 @@ export const verifySqliteDdl = async (
   const catalog = await fetchSqliteCatalog(connection);
   const diagnostics: DdlDiagnostic[] = [];
 
-  const indexesByName = new Map(catalog.indexes.map((i) => [i.name, i]));
+  const indexesByName = new Map(catalog.indexes.map((i) => [asciiLower(i.name), i]));
 
   for (const idx of spec.expressionIndexes) {
-    const row = indexesByName.get(idx.objectName);
+    const row = indexesByName.get(asciiLower(idx.objectName));
     verifySqliteObject({
       diagnostics,
       label: 'SQLite expression index',
@@ -218,10 +226,10 @@ export const verifySqliteDdl = async (
     });
   }
 
-  const declaredIndexes = new Set(spec.expressionIndexes.map((i) => i.objectName));
+  const declaredIndexes = declaredSqliteIndexes(spec);
 
   for (const idx of catalog.indexes) {
-    if (idx.name.startsWith(prefix) && !declaredIndexes.has(idx.name)) {
+    if (idx.name.startsWith(prefix) && !declaredIndexes.has(asciiLower(idx.name))) {
       diagnostics.push({
         code: 'orphan',
         kind: 'expressionIndex',
@@ -234,18 +242,8 @@ export const verifySqliteDdl = async (
   return { ok: diagnostics.length === 0, diagnostics };
 };
 
-export const dropManagedSqliteDdl = async (
+export const dropManagedSqliteDdl = (
   connection: SqlConnection,
   spec: NormalizedSqliteSpec,
-): Promise<readonly string[]> => {
-  const prefix = managedPrefix(spec.namespace);
-  const catalog = await fetchSqliteCatalog(connection);
-  const dropped: string[] = [];
-
-  for (const idx of catalog.indexes) {
-    if (!idx.name.startsWith(prefix)) continue;
-    await connection.execute(renderSqliteIndexDropSql(idx.name));
-    dropped.push(idx.name);
-  }
-  return dropped;
-};
+): Promise<readonly string[]> =>
+  dropUndeclaredSqliteDdl(connection, { ...spec, expressionIndexes: [] });

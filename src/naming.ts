@@ -62,6 +62,8 @@ export const assertNoUnknownKeys = (
   dialect: DdlDialect,
   otherDialectKeys: ReadonlySet<string> = new Set(),
 ): void => {
+  if (typeof record !== 'object' || record === null)
+    throw new DdlError('invalidDefinition', `${label} must be an object`);
   for (const key of Object.keys(record)) {
     if (allowed.has(key)) continue;
     if (otherDialectKeys.has(key)) {

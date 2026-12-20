@@ -225,6 +225,42 @@ describe('MySQL 8.4 live integration (real mysqld)', () => {
     await conn.execute(`DROP INDEX \`ixddl_hand_Invoice_email_lower\` ON \`Invoice\``);
   });
 
+  test('settles after a key changes case or a check moves to another table', async () => {
+    await conn.execute('CREATE TABLE `A` (`id` INT PRIMARY KEY, `code` VARCHAR(64) NOT NULL)');
+    await conn.execute('CREATE TABLE `A_b` (`id` INT PRIMARY KEY)');
+    const before = defineDdl({
+      namespace: 'moved',
+      tables: {
+        A: {
+          checkConstraints: { b_c: '`id` > 0', positiveId: '`id` > 0' },
+          expressionIndexes: { codeLower: { expression: 'LOWER(`code`)' } },
+        },
+      },
+    });
+    const after = defineDdl({
+      namespace: 'moved',
+      tables: {
+        A: {
+          checkConstraints: { positiveid: '`id` > 0' },
+          expressionIndexes: { codelower: { expression: 'LOWER(`code`)' } },
+        },
+        A_b: { checkConstraints: { c: '`id` > 0' } },
+      },
+    });
+    await before.sync(conn);
+    expect((await after.verify(conn)).diagnostics.map((d) => d.code).sort()).toEqual([
+      'missing',
+      'orphan',
+      'specDrift',
+    ]);
+    const synced = await after.sync(conn, { replaceChanged: true, prune: true });
+    expect(synced.pruned).toEqual(['ixddl_moved_A_b_c']);
+    expect(synced.created).toEqual(['ixddl_moved_A_b_c']);
+    expect(synced.replaced).toEqual(['ixddl_moved_A_codelower']);
+    await after.verifyOrThrow(conn);
+    await after.dropManaged(conn);
+  });
+
   test('prisma migrate deploy applies the baseline and a later change from the saved definition', async () => {
     const schema = 'prisma_ddl_migrate';
     await conn.execute(`CREATE DATABASE \`${schema}\``);

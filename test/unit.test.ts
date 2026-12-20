@@ -707,6 +707,16 @@ describe('SQL lexing, Prisma migration analysis, concurrent rewriting, and delta
     });
   });
 
+  test('refuses a definition, table or previous definition that is missing', () => {
+    const ddl = definePostgresDdl({ namespace: 'app' });
+    for (const call of [
+      () => definePostgresDdl(undefined as never),
+      () => definePostgresDdl({ namespace: 'app', tables: { User: null as never } }),
+      () => ddl.composeMigrationSql(undefined as never),
+    ])
+      expect(call).toThrow(/must be an object/);
+  });
+
   test('refuses a previous definition from another namespace or schema, or a handle', () => {
     const ddl = definePostgresDdl({ namespace: 'app' });
     expect(() => ddl.composeMigrationSql({ namespace: 'other' })).toThrow(

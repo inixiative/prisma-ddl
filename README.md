@@ -159,7 +159,7 @@ Per-table keys (`TableDdl`):
 
 Rules that apply to every kind:
 
-- **Object keys** (the names inside `checkConstraints`, `expressionIndexes`, `exclusionConstraints`) must match `^[A-Za-z_][A-Za-z0-9_$]*$`. The key becomes part of the database object name and the marker. Renaming a key drops the old object and creates a new one.
+- **Object keys** (the names inside `checkConstraints`, `expressionIndexes`, `exclusionConstraints`) must match `^[A-Za-z_][A-Za-z0-9_$]*$`. The key becomes part of the database object name and the marker. Renaming a key makes a new object; the old one is an orphan until `prune` or the next migration drops it.
 - **SQL strings are inserted verbatim** (trimmed). They are not parameterised; only use trusted, source-controlled text. Empty strings and strings containing a NUL byte are rejected.
 - **Unknown keys are rejected.** A key no dialect has at that place, such as a typo, throws `invalidDefinition` and lists the valid ones. A key only another dialect supports throws `unsupportedDialectFeature`.
 - **Generated names must not collide.** Two declarations that produce the same database name in the same database namespace throw `invalidDefinition` (for example an exclusion constraint and an expression index with the same key on one PostgreSQL table, because an exclusion constraint also creates an index of that name).
@@ -426,7 +426,7 @@ Handle properties: `dialect`, `namespace`; `schema` (PostgreSQL always, MySQL wh
 
 Brings the live database in line with the spec. Statements run one at a time through `conn.execute`, not inside a transaction the library opens; if one fails, earlier ones stay applied and the error propagates. Re-running is safe.
 
-Order: PostgreSQL runs `ensureExtensions`, reads the catalog once, then handles checks, expression indexes, exclusion constraints, and finally `prune`. MySQL handles checks, indexes, then `prune`. SQLite handles indexes, then `prune`.
+Order: `ensureExtensions` (PostgreSQL), then `prune`, then checks, expression indexes, and exclusion constraints. Pruning first lets an object take a name that a removed one still held, as when a key changes from an expression index to an exclusion constraint. Such a change needs `prune: true`.
 
 | Option | Type | Default | Dialects | Effect |
 | --- | --- | --- | --- | --- |
@@ -445,7 +445,7 @@ Order: PostgreSQL runs `ensureExtensions`, reads the catalog once, then handles 
 
 Both compute the delta between `previous` and the current spec; `previous = null` means "everything", for a baseline.
 
-`previous` is a definition for the same dialect: `ddl.definition` from an earlier version of the spec, live or parsed back from JSON. A different `namespace` or `schema` throws `invalidDefinition`.
+`previous` is a definition for the same dialect: `ddl.definition` from an earlier version of the spec, live or parsed back from JSON. `null` means there is none. The dialect is not recorded in it, so keep one file per database. A different `namespace` or `schema` throws `invalidDefinition`.
 
 | Change between `previous` and now | `before` (runs before Prisma's SQL) | `after` (runs after Prisma's SQL) |
 | --- | --- | --- |
@@ -491,12 +491,13 @@ Every object is named `ixddl_<namespace>_<Table>_<key>`.
 
 ```
 ixddl_app_Wallet_nonnegativeBalance
-ixddl_app_VeryLongOrganizationMembershipTableName_very_832c8ee7   (truncated + hashed)
-ixddl_app_Audit_Log_check_c9fae41f                                (table "Audit-Log": sanitised + hashed)
+ixddl_app_VeryLongOrganizationMembershipTableName_very_3c7fa33d   (key "very_long_descriptive_constraint": truncated + hashed)
+ixddl_app_Audit_Log_check_1ece522f                                (table "Audit-Log": sanitised + hashed)
 ```
 
 - Characters outside `[A-Za-z0-9_]` in the table name or key become `_`, and an 8-hex SHA-256 suffix is added so `Audit-Log` and `Audit_Log` stay distinct.
 - If the name exceeds the dialect limit (PostgreSQL 63 bytes, MySQL 64, SQLite 128), the head is truncated and the same hash suffix is added. If the namespace alone leaves no room, `defineDdl` throws `invalidDefinition`.
+- MySQL and SQLite ignore case in these names, and the library matches them the same way: changing only the case of a key is a changed object, not a new one.
 - Namespaces cannot contain `_`, so the prefix `ixddl_<namespace>_` of one namespace is never a prefix of another's.
 
 ### Markers

@@ -147,6 +147,34 @@ describe('SQLite live integration (bun:sqlite)', () => {
     sqlite.close();
   });
 
+  test('index names match whatever their case, as SQLite matches them', async () => {
+    const sqlite = new Database(':memory:');
+    createBaseSchema(sqlite);
+    sqlite.exec(`CREATE TABLE "Other" ("id" TEXT PRIMARY KEY)`);
+    const conn = createSqliteConnection(sqlite);
+    const withKey = (key: string) =>
+      defineDdl({
+        namespace: 'app',
+        tables: { User: { expressionIndexes: { [key]: { expression: 'lower("email")' } } } },
+      });
+    const codes = async (ddl: ReturnType<typeof withKey>) =>
+      (await ddl.verify(conn)).diagnostics.map((d) => d.code);
+
+    await withKey('emailLower').sync(conn);
+    const renamed = withKey('emaillower');
+    expect(await codes(renamed)).toEqual(['catalogDrift']);
+    expect((await renamed.sync(conn, { replaceChanged: true, prune: true })).replaced).toEqual([
+      'ixddl_app_User_emaillower',
+    ]);
+    await renamed.verifyOrThrow(conn);
+
+    sqlite.exec(`CREATE INDEX "IXDDL_app_User_TAKEN" ON "Other" ("id")`);
+    const taken = withKey('taken');
+    expect(await codes(taken)).toEqual(['unmanagedConflict', 'orphan']);
+    await expect(taken.sync(conn)).rejects.toMatchObject({ code: 'unmanagedConflict' });
+    sqlite.close();
+  });
+
   test('rejects disguised plain-column expression index via PRAGMA index_xinfo', async () => {
     const sqlite = new Database(':memory:');
     createBaseSchema(sqlite);

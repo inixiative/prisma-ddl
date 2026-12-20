@@ -148,6 +148,30 @@ const reconcileOwnedPostgresObject = async (params: {
   buckets.replaced.push(name);
 };
 
+/** Drop what this namespace owns and `spec` does not declare. */
+const dropUndeclaredPostgresDdl = async (
+  connection: SqlConnection,
+  spec: NormalizedPostgresSpec,
+  concurrent: boolean,
+): Promise<readonly string[]> => {
+  const catalog = await fetchPostgresCatalog(connection, spec.schema);
+  const declared = declaredPostgresObjects(spec);
+  const dropped: string[] = [];
+  for (const idx of catalog.indexes) {
+    if (!parseOwnedMarker(idx.name, idx.comment, spec.namespace, 'expressionIndex')) continue;
+    if (declared.indexes.has(idx.name)) continue;
+    await connection.execute(renderPostgresIndexDropSql(spec.schema, idx.name, concurrent));
+    dropped.push(idx.name);
+  }
+  for (const c of catalog.constraints) {
+    if (!parseOwnedMarker(c.name, c.comment, spec.namespace, c.constraintType)) continue;
+    if (declared.constraints.entry(c.tableName, c.name) === c.constraintType) continue;
+    await connection.execute(renderPostgresConstraintDropSql(spec.schema, c.tableName, c.name));
+    dropped.push(c.name);
+  }
+  return dropped;
+};
+
 export const syncPostgresDdl = async (
   connection: SqlConnection,
   spec: NormalizedPostgresSpec,
@@ -158,9 +182,10 @@ export const syncPostgresDdl = async (
   const stagedCheckValidation =
     options.stagedCheckValidation ?? engineGlobals.get('prismaDdl.stagedCheckValidation');
   const replaceChanged = options.replaceChanged ?? false;
-  const prune = options.prune ?? false;
 
   await ensurePostgresExtensions(connection, spec);
+  // why: an object that moved or changed kind can only take its name once the old one is dropped.
+  const pruned = options.prune ? await dropUndeclaredPostgresDdl(connection, spec, concurrent) : [];
   const catalog = await fetchPostgresCatalog(connection, spec.schema);
   const indexed = indexPostgresCatalog(catalog);
 
@@ -170,7 +195,6 @@ export const syncPostgresDdl = async (
     repaired: [] as string[],
     unchanged: [] as string[],
   };
-  const pruned: string[] = [];
 
   for (const check of spec.checks) {
     const existing = indexed.constraints.entry(check.table, check.objectName);
@@ -265,25 +289,6 @@ export const syncPostgresDdl = async (
     });
   }
 
-  if (prune) {
-    const declared = declaredPostgresObjects(spec);
-    for (const c of catalog.constraints) {
-      const kind = c.constraintType === 'exclusion' ? 'exclusion' : 'check';
-      if (!parseOwnedMarker(c.name, c.comment, spec.namespace, kind)) continue;
-      if (!declared.constraints.has(c.tableName, c.name)) {
-        await connection.execute(renderPostgresConstraintDropSql(spec.schema, c.tableName, c.name));
-        pruned.push(c.name);
-      }
-    }
-    for (const idx of catalog.indexes) {
-      if (!parseOwnedMarker(idx.name, idx.comment, spec.namespace, 'expressionIndex')) continue;
-      if (!declared.indexes.has(idx.name)) {
-        await connection.execute(renderPostgresIndexDropSql(spec.schema, idx.name, concurrent));
-        pruned.push(idx.name);
-      }
-    }
-  }
-
   return {
     created: buckets.created,
     replaced: buckets.replaced,
@@ -293,22 +298,12 @@ export const syncPostgresDdl = async (
   };
 };
 
-export const dropManagedPostgresDdl = async (
+export const dropManagedPostgresDdl = (
   connection: SqlConnection,
   spec: NormalizedPostgresSpec,
-): Promise<readonly string[]> => {
-  const catalog = await fetchPostgresCatalog(connection, spec.schema);
-  const dropped: string[] = [];
-  for (const idx of catalog.indexes) {
-    if (!parseOwnedMarker(idx.name, idx.comment, spec.namespace, 'expressionIndex')) continue;
-    await connection.execute(renderPostgresIndexDropSql(spec.schema, idx.name, false));
-    dropped.push(idx.name);
-  }
-  for (const c of catalog.constraints) {
-    const kind = c.constraintType === 'exclusion' ? 'exclusion' : 'check';
-    if (!parseOwnedMarker(c.name, c.comment, spec.namespace, kind)) continue;
-    await connection.execute(renderPostgresConstraintDropSql(spec.schema, c.tableName, c.name));
-    dropped.push(c.name);
-  }
-  return dropped;
-};
+): Promise<readonly string[]> =>
+  dropUndeclaredPostgresDdl(
+    connection,
+    { ...spec, checks: [], expressionIndexes: [], exclusions: [] },
+    false,
+  );

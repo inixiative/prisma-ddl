@@ -72,6 +72,33 @@ const installMysqlExpressionIndex = async (
   }
 };
 
+/** Drop what this namespace owns and `spec` does not declare. */
+const dropUndeclaredMysqlDdl = async (
+  connection: SqlConnection,
+  spec: NormalizedMysqlSpec,
+): Promise<readonly string[]> => {
+  const prefix = managedPrefix(spec.namespace);
+  const { schema, checks, indexes } = await fetchMysqlCatalog(connection, {
+    explicitSchema: spec.schema,
+    needsChecks: false,
+    needsExpressionIndexes: false,
+  });
+  const declared = declaredMysqlObjects(spec);
+  const dropped: string[] = [];
+  for (const idx of indexes) {
+    if (!parseOwnedMarker(idx.name, idx.comment, spec.namespace, 'expressionIndex')) continue;
+    if (declared.indexes.has(idx.tableName, idx.name)) continue;
+    await connection.execute(renderMysqlIndexDropSql(idx.tableName, idx.name, schema));
+    dropped.push(idx.name);
+  }
+  for (const c of checks) {
+    if (!c.name.startsWith(prefix) || declared.checks.has(c.tableName, c.name)) continue;
+    await connection.execute(renderMysqlCheckDropSql(c.tableName, c.name, schema));
+    dropped.push(c.name);
+  }
+  return dropped;
+};
+
 export const syncMysqlDdl = async (
   connection: SqlConnection,
   spec: NormalizedMysqlSpec,
@@ -85,9 +112,9 @@ export const syncMysqlDdl = async (
     POSTGRES_ONLY_SYNC_OPTION_KEYS,
   );
   const replaceChanged = options.replaceChanged ?? false;
-  const prune = options.prune ?? false;
-  const prefix = managedPrefix(spec.namespace);
 
+  // why: check names are unique per database, so a check that moved table needs the old one gone.
+  const pruned = options.prune ? await dropUndeclaredMysqlDdl(connection, spec) : [];
   const catalog = await fetchMysqlCatalog(connection, {
     explicitSchema: spec.schema,
     needsChecks: spec.checks.length > 0,
@@ -99,7 +126,6 @@ export const syncMysqlDdl = async (
   const created: string[] = [];
   const replaced: string[] = [];
   const repaired: string[] = [];
-  const pruned: string[] = [];
   const unchanged: string[] = [];
 
   for (const check of spec.checks) {
@@ -176,49 +202,11 @@ export const syncMysqlDdl = async (
     replaced.push(idx.objectName);
   }
 
-  if (prune) {
-    const declared = declaredMysqlObjects(spec);
-    for (const c of catalog.checks) {
-      if (!c.name.startsWith(prefix)) continue;
-      if (!declared.checks.has(c.tableName, c.name)) {
-        await connection.execute(renderMysqlCheckDropSql(c.tableName, c.name, schema));
-        pruned.push(c.name);
-      }
-    }
-    for (const idx of catalog.indexes) {
-      if (!parseOwnedMarker(idx.name, idx.comment, spec.namespace, 'expressionIndex')) continue;
-      if (!declared.indexes.has(idx.tableName, idx.name)) {
-        await connection.execute(renderMysqlIndexDropSql(idx.tableName, idx.name, schema));
-        pruned.push(idx.name);
-      }
-    }
-  }
-
   return { created, replaced, repaired, pruned, unchanged };
 };
 
-export const dropManagedMysqlDdl = async (
+export const dropManagedMysqlDdl = (
   connection: SqlConnection,
   spec: NormalizedMysqlSpec,
-): Promise<readonly string[]> => {
-  const prefix = managedPrefix(spec.namespace);
-  const catalog = await fetchMysqlCatalog(connection, {
-    explicitSchema: spec.schema,
-    needsChecks: false,
-    needsExpressionIndexes: false,
-  });
-  const schema = catalog.schema;
-  const dropped: string[] = [];
-
-  for (const idx of catalog.indexes) {
-    if (!parseOwnedMarker(idx.name, idx.comment, spec.namespace, 'expressionIndex')) continue;
-    await connection.execute(renderMysqlIndexDropSql(idx.tableName, idx.name, schema));
-    dropped.push(idx.name);
-  }
-  for (const c of catalog.checks) {
-    if (!c.name.startsWith(prefix)) continue;
-    await connection.execute(renderMysqlCheckDropSql(c.tableName, c.name, schema));
-    dropped.push(c.name);
-  }
-  return dropped;
-};
+): Promise<readonly string[]> =>
+  dropUndeclaredMysqlDdl(connection, { ...spec, checks: [], expressionIndexes: [] });

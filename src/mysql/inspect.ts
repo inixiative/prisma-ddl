@@ -100,20 +100,20 @@ export const indexMysqlCatalog = (catalog: MysqlCatalogSnapshot) => ({
     catalog.checks,
     (c) => c.tableName,
     (c) => c.name,
-    { caseInsensitiveTable: true },
+    { caseInsensitive: true },
   ),
   indexes: indexByTableAndName(
     catalog.indexes,
     (i) => i.tableName,
     (i) => i.name,
-    { caseInsensitiveTable: true },
+    { caseInsensitive: true },
   ),
 });
 
 export const declaredMysqlObjects = (spec: NormalizedMysqlSpec) => {
-  const checks = new TableObjectMap<true>({ caseInsensitiveTable: true });
+  const checks = new TableObjectMap<true>({ caseInsensitive: true });
   for (const c of spec.checks) checks.set(c.table, c.objectName, true);
-  const indexes = new TableObjectMap<true>({ caseInsensitiveTable: true });
+  const indexes = new TableObjectMap<true>({ caseInsensitive: true });
   for (const idx of spec.expressionIndexes) indexes.set(idx.table, idx.objectName, true);
   return { checks, indexes };
 };
@@ -202,7 +202,7 @@ export const fetchMysqlCatalog = async (
       hasExpressions: boolean;
       keyParts: MysqlIndexKeyPart[];
       comment: string;
-    }>({ caseInsensitiveTable: true });
+    }>({ caseInsensitive: true });
 
     for (const row of statRows) {
       const tableName = String(row.tableName);

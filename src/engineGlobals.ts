@@ -1,4 +1,4 @@
-import { type EngineGlobalValues, registerEngineGlobals } from '@inixiative/globals';
+import { type EngineGlobalDefaults, registerEngineGlobals } from '@inixiative/globals';
 import { DdlError } from './errors';
 
 declare module '@inixiative/globals' {
@@ -18,10 +18,7 @@ declare module '@inixiative/globals' {
 }
 
 /** This library's settings in `engineGlobals`. Exported so the built types keep the declaration above. */
-export type PrismaDdlEngineGlobals = Pick<
-  EngineGlobalValues,
-  'prismaDdl.concurrentIndexes' | 'prismaDdl.stagedCheckValidation'
->;
+export type PrismaDdlEngineGlobals = EngineGlobalDefaults<'prismaDdl'>;
 
 const assertBoolean = (setting: string) => (value: unknown) => {
   if (typeof value !== 'boolean')
