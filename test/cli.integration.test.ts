@@ -126,6 +126,7 @@ describe('prisma-ddl command: PostgreSQL', () => {
     pushed: `prisma_ddl_cli_push_${suffix}`,
     deployed: `prisma_ddl_cli_deploy_${suffix}`,
     developed: `prisma_ddl_cli_dev_${suffix}`,
+    created: `prisma_ddl_cli_created_${suffix}`,
     shadow: `prisma_ddl_cli_shadow_${suffix}`,
   };
   let admin: Pool;
@@ -204,25 +205,25 @@ describe('prisma-ddl command: PostgreSQL', () => {
     expect(await constraintsOf(names.deployed)).toEqual(['ixddl_cli_User$agePositive']);
 
     project.write('schema.prisma', POSTGRES_SCHEMA('  @@index([age])'));
-    const next = project.run(
-      [
-        'migrate',
-        'diff',
-        '--from-migrations',
-        'migrations',
-        '--to-schema',
-        'schema.prisma',
-        '--script',
-        '-o',
-        'migrations/1_age_index/migration.sql',
-      ],
-      url,
-      shadow,
-    );
+    const nextArgs = [
+      'migrate',
+      'diff',
+      '--from-migrations',
+      'migrations',
+      '--to-schema',
+      'schema.prisma',
+      '--script',
+      '-o',
+      'migrations/1_age_index/migration.sql',
+    ];
+    const next = { ...project.run(nextArgs, url, shadow), args: nextArgs };
     expect(next.code).toBe(0);
     expect(project.file('migrations/1_age_index/migration.sql')).toContain(
       'CREATE INDEX IF NOT EXISTS "User_age_idx"',
     );
+    const again = project.run(next.args, url, shadow);
+    expect(again.err).toContain('migrations/1_age_index already exists');
+    expect(again.code).toBe(1);
 
     const second = project.run(['migrate', 'deploy'], url);
     expect(second.err).toContain('built User_age_idx concurrently.');
@@ -254,6 +255,30 @@ describe('prisma-ddl command: PostgreSQL', () => {
     expect(differing.out).toContain('[!] missing ixddl_cli_User$agePositive');
     expect(differing.code).toBe(2);
   }, 180_000);
+
+  test('migrate deploy to a database that does not exist yet lets Prisma create it', () => {
+    const project = makeProject('created', {
+      schema: POSTGRES_SCHEMA(),
+      ddl: POSTGRES_DDL(`agePositive: '"age" > 0'`),
+    });
+    const url = dbUrlFor(names.created);
+    project.run(
+      [
+        'migrate',
+        'diff',
+        '--from-empty',
+        '--to-schema',
+        'schema.prisma',
+        '--script',
+        '-o',
+        'migrations/0_init/migration.sql',
+      ],
+      url,
+    );
+    const deploy = project.run(['migrate', 'deploy'], url);
+    expect(deploy.err).toContain('managed DDL verified.');
+    expect(deploy.code).toBe(0);
+  }, 120_000);
 
   test('migrate dev writes the DDL into the migration and stops; the next run applies it', async () => {
     const project = makeProject('dev', {
@@ -370,6 +395,26 @@ describe('prisma-ddl command: SQLite and MySQL', () => {
       .all();
     database.close();
     expect(indexes).toEqual([{ name: 'ixddl_cli_User$emailLower' }]);
+  }, 120_000);
+
+  test('SQLite under Node: node:sqlite when this Node has it, else a clear message', () => {
+    const project = makeProject('sqliteNode', {
+      schema: `datasource db {\n  provider = "sqlite"\n}\n\nmodel User {\n  id    Int    @id @default(autoincrement())\n  email String\n}\n`,
+      ddl: `import { defineDdl } from '${SRC}/sqlite/index';\nexport default defineDdl({ namespace: 'cli', tables: { User: { expressionIndexes: { emailLower: { expression: 'lower("email")' } } } } });\n`,
+    });
+    const [major = 0, minor = 0] = Bun.spawnSync(['node', '-p', 'process.versions.node'])
+      .stdout.toString()
+      .split('.')
+      .map(Number);
+    const hasNodeSqlite = major > 22 || (major === 22 && minor >= 13);
+    const result = project.run(['db', 'push'], 'file:./dev.db');
+    if (hasNodeSqlite) {
+      expect(result.err).toContain('managed DDL verified.');
+      expect(result.code).toBe(0);
+      return;
+    }
+    expect(result.err).toContain('found none here');
+    expect(result.code).toBe(1);
   }, 120_000);
 
   test('MySQL: db push syncs and verifies a check constraint', async () => {

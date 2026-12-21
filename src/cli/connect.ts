@@ -5,15 +5,21 @@ import { databaseUrlOf, type PrismaProject } from './project';
 
 type OpenConnection = { readonly connection: SqlConnection; close(): Promise<void> };
 
-const driverOf = <Driver>(project: PrismaProject, name: string, dialect: DdlDialect): Driver => {
+const driverOf = <Driver>(
+  project: PrismaProject,
+  name: string,
+  dialect: DdlDialect,
+  missing = `prisma-ddl connects to ${dialect} with \`${name.split('/')[0]}\`, which your project does not have. Add it to your dependencies.`,
+): Driver => {
   try {
     return project.requireFromProject(name) as Driver;
   } catch {
-    throw new CliError(
-      `prisma-ddl connects to ${dialect} with \`${name.split('/')[0]}\`, which your project does not have. Add it to your dependencies.`,
-    );
+    throw new CliError(missing);
   }
 };
+
+const NO_SQLITE_DRIVER =
+  'prisma-ddl reads SQLite with bun:sqlite under Bun, node:sqlite on Node 22.13 or later, or `better-sqlite3`, and found none here. Run it under Bun, upgrade Node, or add better-sqlite3 to your dependencies.';
 
 type PgClient = {
   connect(): Promise<void>;
@@ -90,19 +96,18 @@ const openSqliteDatabase = async (
     };
     return new Database(path);
   }
-  try {
-    const { DatabaseSync } = (await importRuntimeModule('node:sqlite')) as {
-      DatabaseSync: new (path: string) => SqliteDatabase;
-    };
+  const nodeSqlite = await importRuntimeModule('node:sqlite').catch(() => undefined);
+  if (nodeSqlite) {
+    const { DatabaseSync } = nodeSqlite as { DatabaseSync: new (path: string) => SqliteDatabase };
     return new DatabaseSync(path);
-  } catch {
-    const BetterSqlite = driverOf<new (path: string) => SqliteDatabase>(
-      project,
-      'better-sqlite3',
-      'sqlite',
-    );
-    return new BetterSqlite(path);
   }
+  const BetterSqlite = driverOf<new (path: string) => SqliteDatabase>(
+    project,
+    'better-sqlite3',
+    'sqlite',
+    NO_SQLITE_DRIVER,
+  );
+  return new BetterSqlite(path);
 };
 
 const openSqlite = async (project: PrismaProject, url: string): Promise<OpenConnection> => {

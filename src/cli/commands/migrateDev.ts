@@ -58,11 +58,11 @@ export const migrateDev = async (
 
   if (!createOnly) {
     const pending = await pendingMigrations(project, handle);
-    if (pending?.length) {
-      const code = runPrisma(project, ['migrate', 'deploy', ...projectFlags]);
-      if (code !== 0) return code;
-    }
-    if (pending !== null) {
+    // A database that drifted from the migrations fails this; Prisma's own migrate dev below then
+    // shows the drift and offers its reset, as it would without prisma-ddl.
+    const applied =
+      !pending?.length || runPrisma(project, ['migrate', 'deploy', ...projectFlags]) === 0;
+    if (pending !== null && applied) {
       const diff = runPrismaForOutput(project, [
         'migrate',
         'diff',

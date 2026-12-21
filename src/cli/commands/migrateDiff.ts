@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import type { DdlMigrationChange } from '../../migrationChanges';
 import { CliError } from '../cliError';
@@ -18,12 +18,6 @@ const UNSUPPORTED =
 const NO_SCRIPT_FROM_DATABASE =
   'prisma-ddl migrate diff --from-config-datasource compares the managed DDL with the database, and has no SQL to write for it. Leave out --script, or bring the database in line with prisma-ddl db push or a migration.';
 
-/** The migration folder `output` writes into, when it is one under `migrationsDir`. */
-const outputMigration = (migrationsDir: string, output: string): string | undefined => {
-  const folder = dirname(output);
-  return dirname(folder) === migrationsDir ? basename(folder) : undefined;
-};
-
 const previousDefinition = (
   project: PrismaProject,
   handle: DdlHandle,
@@ -32,8 +26,13 @@ const previousDefinition = (
 ): unknown => {
   if (values['from-empty']) return null;
   const migrationsDir = resolve(project.cwd, values['from-migrations'] as string);
-  const except = output ? outputMigration(migrationsDir, output) : undefined;
-  return migratedDefinition(handle, migrationsDir, except);
+  const folder = output ? dirname(output) : undefined;
+  // Prisma reads every folder under --from-migrations, so the one being written must not exist yet.
+  if (folder && dirname(folder) === migrationsDir && existsSync(folder))
+    throw new CliError(
+      `${relative(project.cwd, folder)} already exists, so Prisma would diff from it too. Delete it, then run this again.`,
+    );
+  return migratedDefinition(handle, migrationsDir);
 };
 
 const writeText = (output: string | undefined, text: string): void => {
