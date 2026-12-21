@@ -18,8 +18,8 @@ import type { MysqlDdlDefinition } from './types';
 export const MYSQL_MAX_IDENTIFIER_BYTES = 64;
 
 /**
- * The names a MySQL object holds: a check's across the database and an index's on its table, both
- * without case, as MySQL compares them. The table keeps its case, as MySQL on Unix keeps it.
+ * The names a MySQL object holds, without case: a check's across the database, an index's on its
+ * table. The table is folded too, as this library's catalog reads group MySQL indexes by table.
  */
 export const mysqlNameClaimsOf = (
   field: string,
@@ -28,7 +28,7 @@ export const mysqlNameClaimsOf = (
 ): readonly DdlNameClaim[] =>
   field === 'checkConstraints'
     ? [{ scope: 'check', name: objectName.toLowerCase() }]
-    : [{ scope: `index:${table}`, name: objectName.toLowerCase() }];
+    : [{ scope: `index:${table.toLowerCase()}`, name: objectName.toLowerCase() }];
 
 export type NormalizedMysqlExpressionIndex = {
   readonly kind: 'expressionIndex';

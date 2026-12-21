@@ -448,22 +448,11 @@ describe('a table Prisma dropped', () => {
     expect(invoice.migrationSqlParts(replayed)).toEqual(nothingToWrite);
   });
 
-  test('lets two MySQL tables differ only in case, each with an index of one key', () => {
-    const both = defineMysqlDdl({
-      namespace: 'app',
-      tables: {
-        T: { expressionIndexes: { x: { expression: '(lower(`a`))' } } },
-        t: { expressionIndexes: { x: { expression: '(lower(`a`))' } } },
-      },
-    });
-    const replayed = both.replayMigrationChanges([
-      both.migrationChangeSince(null),
-      defineMysqlDdl({
-        namespace: 'app',
-        tables: { T: { expressionIndexes: { x: { expression: '(lower(`a`))' } } } },
-      }).migrationChangeSince(both.definition, 'DROP TABLE `t`;'),
-    ]);
-    expect(Object.keys(replayed?.tables ?? {})).toEqual(['T']);
+  test('refuses one MySQL index key on two tables that differ only in case, as before', () => {
+    const table = { expressionIndexes: { x: { expression: '(lower(`a`))' } } };
+    expect(() => defineMysqlDdl({ namespace: 'app', tables: { T: table, t: table } })).toThrow(
+      /Duplicate generated DDL object name/,
+    );
   });
 
   test('lists every table of a PostgreSQL drop list, whole names only', () => {

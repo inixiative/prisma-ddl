@@ -531,7 +531,7 @@ ixddl_app_Audit_Log$check_1ece522f                                (table "Audit-
 - Characters outside `[A-Za-z0-9_]` in the table name or key become `_`, and an 8-hex SHA-256 suffix is added so `Audit-Log` and `Audit_Log` stay distinct.
 - `$` (`MANAGED_NAME_SEPARATOR`) separates the table from the key. It never occurs in a sanitized part, so `A_B.c` and `A.B_c` get different names (`ixddl_app_A_B$c`, `ixddl_app_A$B_c`). The three databases accept it in a quoted name, and the library always quotes.
 - If the name exceeds the dialect limit (PostgreSQL 63 bytes, MySQL 64, SQLite 128), the head is truncated and the same hash suffix is added. If the namespace alone leaves no room, `defineDdl` throws `invalidDefinition`.
-- MySQL table names are compared exactly, as the database spells them (MySQL on Unix keeps their case, and Prisma writes each table that way); index and check names are compared without case, as MySQL compares them.
+- When replay reads a Prisma `DROP TABLE`, MySQL table names are compared exactly, as the database spells them (MySQL on Unix keeps their case, and Prisma writes each table that way). Index and check names are compared without case, as MySQL compares them, and two tables that differ only in case cannot hold indexes of one key.
 - MySQL and SQLite ignore case in these names, and the library matches them the same way: changing only the case of a key is a changed object, not a new one. Namespaces are matched exactly, so `app` and `App` never touch each other's objects, though they cannot both use the same table and key.
 - Namespaces cannot contain `_`, so the prefix `ixddl_<namespace>_` of one namespace is never a prefix of another's.
 
