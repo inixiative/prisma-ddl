@@ -156,7 +156,7 @@ const DROP_TABLE_HEAD_RE = /^DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?/i;
 const POSTGRES_TRIVIA_RE = /(?:\s+|--[^\n]*|\/\*[\s\S]*?\*\/)*/y;
 const MYSQL_TRIVIA_RE = /(?:\s+|--(?=\s|$)[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/)*/y;
 const QUOTED_NAME_RE = /"(?:""|[^"])*"|`(?:``|[^`])*`/y;
-const UNQUOTED_NAME_RE = /[^\s,;.()"`]+/y;
+const UNQUOTED_NAME_RE = /(?:(?!\/\*|--|#)[^\s,;.()"`])+/y;
 
 type DroppedTableName = { readonly qualifier?: string; readonly table: string };
 

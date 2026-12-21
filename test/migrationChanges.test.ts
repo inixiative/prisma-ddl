@@ -434,23 +434,36 @@ describe('a table Prisma dropped', () => {
     ).toEqual(['A']);
   });
 
-  test('compares MySQL table names without case, and refuses two that differ only in case', () => {
-    const withT = defineMysqlDdl({
-      namespace: 'test',
-      tables: { T: { checkConstraints: checks('a') } },
+  test('keeps a MySQL table that differs only in case from a dropped one', () => {
+    // Prisma's own diff for a removed `@@map("invoice")` model beside `Invoice`.
+    const invoice = defineMysqlDdl({
+      namespace: 'app',
+      tables: { Invoice: { checkConstraints: checks('positive') } },
     });
-    const empty = defineMysqlDdl({ namespace: 'test' });
-    const replayed = withT.replayMigrationChanges([
-      withT.migrationChangeSince(null),
-      empty.migrationChangeSince(null, 'DROP TABLE `t`;'),
+    const replayed = invoice.replayMigrationChanges([
+      invoice.migrationChangeSince(null),
+      invoice.migrationChangeSince(invoice.definition, 'DROP TABLE `invoice`;'),
     ]);
-    expect(replayed?.tables).toEqual({});
-    expect(() =>
+    expect(replayed?.tables).toEqual(invoice.definition.tables);
+    expect(invoice.migrationSqlParts(replayed)).toEqual(nothingToWrite);
+  });
+
+  test('lets two MySQL tables differ only in case, each with an index of one key', () => {
+    const both = defineMysqlDdl({
+      namespace: 'app',
+      tables: {
+        T: { expressionIndexes: { x: { expression: '(lower(`a`))' } } },
+        t: { expressionIndexes: { x: { expression: '(lower(`a`))' } } },
+      },
+    });
+    const replayed = both.replayMigrationChanges([
+      both.migrationChangeSince(null),
       defineMysqlDdl({
-        namespace: 'test',
-        tables: { T: { checkConstraints: checks('a') }, t: { checkConstraints: checks('b') } },
-      }),
-    ).toThrow(/differ only in case/);
+        namespace: 'app',
+        tables: { T: { expressionIndexes: { x: { expression: '(lower(`a`))' } } } },
+      }).migrationChangeSince(both.definition, 'DROP TABLE `t`;'),
+    ]);
+    expect(Object.keys(replayed?.tables ?? {})).toEqual(['T']);
   });
 
   test('lists every table of a PostgreSQL drop list, whole names only', () => {
@@ -458,6 +471,7 @@ describe('a table Prisma dropped', () => {
     expect(drops('DROP TABLE "A" , "public"."B", "other"."C";')).toEqual(['A', 'B']);
     expect(drops('DROP TABLE "A", /* retired */ "B" CASCADE;')).toEqual(['A', 'B']);
     expect(drops('DROP TABLE té;')).toEqual(['té']);
+    expect(drops('DROP TABLE invoice/*retired*/, backup;')).toEqual(['backup', 'invoice']);
     expect(drops('DROP TABLE IF EXISTS Upper -- gone\n, "Kept";')).toEqual(['Kept', 'upper']);
   });
 

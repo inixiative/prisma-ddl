@@ -17,7 +17,10 @@ import type { MysqlDdlDefinition } from './types';
 
 export const MYSQL_MAX_IDENTIFIER_BYTES = 64;
 
-/** The names a MySQL object holds, case-insensitively: a check's across the database, an index's on its table. */
+/**
+ * The names a MySQL object holds: a check's across the database and an index's on its table, both
+ * without case, as MySQL compares them. The table keeps its case, as MySQL on Unix keeps it.
+ */
 export const mysqlNameClaimsOf = (
   field: string,
   table: string,
@@ -25,7 +28,7 @@ export const mysqlNameClaimsOf = (
 ): readonly DdlNameClaim[] =>
   field === 'checkConstraints'
     ? [{ scope: 'check', name: objectName.toLowerCase() }]
-    : [{ scope: `index:${table.toLowerCase()}`, name: objectName.toLowerCase() }];
+    : [{ scope: `index:${table}`, name: objectName.toLowerCase() }];
 
 export type NormalizedMysqlExpressionIndex = {
   readonly kind: 'expressionIndex';
@@ -63,17 +66,8 @@ export const normalizeMysqlInput = (input: MysqlDdlDefinition): NormalizedMysqlS
   const checks: NormalizedCheck[] = [];
   const expressionIndexes: NormalizedMysqlExpressionIndex[] = [];
 
-  const tableByLowerCase = new Map<string, string>();
   for (const [tableName, tableDef] of Object.entries(input.tables ?? {})) {
     const table = assertIdentifier('table name', tableName);
-    // The library compares MySQL table names without case, as its index names are compared.
-    const sameName = tableByLowerCase.get(table.toLowerCase());
-    if (sameName !== undefined)
-      throw new DdlError(
-        'invalidDefinition',
-        `tables '${sameName}' and '${table}' differ only in case; MySQL definitions name each table once`,
-      );
-    tableByLowerCase.set(table.toLowerCase(), table);
     assertNoUnknownKeys(
       `tables.${table}`,
       tableDef,
