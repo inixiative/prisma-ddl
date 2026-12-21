@@ -1,7 +1,7 @@
 import { DdlError } from './errors';
 import { quoteDouble } from './naming';
 import { asciiLower } from './reconcile';
-import { splitSqlStatements, unquoteIdentifier } from './sqlLex';
+import { skipDelimited, splitSqlStatements, unquoteIdentifier } from './sqlLex';
 
 export type ParsedPrismaIndex = {
   readonly unique: boolean;
@@ -155,7 +155,9 @@ export const analyzePrismaMigrationSql = (
 const DROP_TABLE_HEAD_RE = /^DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?/i;
 const ALTER_TABLE_NAME_HEAD_RE = /^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?/i;
 const RENAME_TABLE_HEAD_RE = /^RENAME\s+TABLE\s+/i;
-const RENAME_TO_RE = /RENAME\s+TO\b/iy;
+const RENAME_RE = /RENAME\b/iy;
+const TO_OR_AS_RE = /(?:TO|AS)\b/iy;
+const NOT_A_TABLE_RENAME_RE = /(?:COLUMN|INDEX|KEY|CONSTRAINT)\b/iy;
 const TO_RE = /TO\b/iy;
 const POSTGRES_TRIVIA_RE = /(?:\s+|--[^\n]*|\/\*[\s\S]*?\*\/)*/y;
 const MYSQL_TRIVIA_RE = /(?:\s+|--(?=\s|$)[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/)*/y;
@@ -165,7 +167,12 @@ const UNQUOTED_NAME_RE = /(?:(?!\/\*|--|#)[^\s,;.()"`])+/y;
 type StatementTableName = { readonly qualifier?: string; readonly table: string };
 
 /** Reads table names from one statement token by token, so comments and any identifier fit. */
-const makeTableNameReader = (statement: string, start: number, trivia: RegExp) => {
+const makeTableNameReader = (
+  statement: string,
+  start: number,
+  trivia: RegExp,
+  backslashEscapes = false,
+) => {
   let at = start;
   const consume = (pattern: RegExp): string | undefined => {
     pattern.lastIndex = at;
@@ -193,7 +200,23 @@ const makeTableNameReader = (statement: string, start: number, trivia: RegExp) =
     skipTrivia();
     return consume(pattern) !== undefined;
   };
-  return { readTableName, reads };
+  /** Skips to just past the next top-level comma, over parentheses and quotes; false at the end. */
+  const skipClause = (): boolean => {
+    let depth = 0;
+    while (at < statement.length) {
+      const ch = statement[at] ?? '';
+      if (ch === "'" || ch === '"' || ch === '`') {
+        at = skipDelimited(statement, at, ch, backslashEscapes && ch !== '`');
+        continue;
+      }
+      at++;
+      if (ch === '(') depth++;
+      if (ch === ')') depth--;
+      if (ch === ',' && depth === 0) return true;
+    }
+    return false;
+  };
+  return { readTableName, reads, skipClause };
 };
 
 /** `DROP TABLE a, b`: every name listed. */
@@ -207,17 +230,30 @@ const droppedTableNames = (statement: string, start: number, trivia: RegExp) => 
   return names;
 };
 
-/** `ALTER TABLE a RENAME TO b`, or MySQL's `RENAME TABLE a TO b, c TO d`: every table renamed away. */
+/**
+ * Every table a statement renames away: PostgreSQL's `ALTER TABLE a RENAME TO b`; MySQL's
+ * `ALTER TABLE a ..., RENAME [TO | AS] b` in any clause (not a column, index or key rename), and
+ * `RENAME TABLE a TO b, c TO d`.
+ */
 const renamedTableNames = (statement: string, mysql: boolean, trivia: RegExp) => {
   const alter = ALTER_TABLE_NAME_HEAD_RE.exec(statement);
   if (alter) {
-    const reader = makeTableNameReader(statement, alter[0].length, trivia);
+    const reader = makeTableNameReader(statement, alter[0].length, trivia, mysql);
     const name = reader.readTableName();
-    return name && reader.reads(RENAME_TO_RE) ? [name] : [];
+    if (!name) return [];
+    do {
+      if (!reader.reads(RENAME_RE)) continue;
+      if (mysql && reader.reads(NOT_A_TABLE_RENAME_RE)) continue;
+      // PostgreSQL's `RENAME a TO b` renames a column; only `RENAME TO` renames the table.
+      if (mysql) reader.reads(TO_OR_AS_RE);
+      else if (!reader.reads(TO_RE)) continue;
+      if (reader.readTableName()) return [name];
+    } while (reader.skipClause());
+    return [];
   }
   const rename = mysql ? RENAME_TABLE_HEAD_RE.exec(statement) : null;
   if (!rename) return [];
-  const reader = makeTableNameReader(statement, rename[0].length, trivia);
+  const reader = makeTableNameReader(statement, rename[0].length, trivia, mysql);
   const names: StatementTableName[] = [];
   for (let name = reader.readTableName(); name; name = reader.readTableName()) {
     if (!reader.reads(TO_RE) || !reader.readTableName()) break;

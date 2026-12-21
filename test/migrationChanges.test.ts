@@ -547,6 +547,57 @@ describe('a table Prisma renamed', () => {
     expect(at('Bill').migrationSqlParts(replayed)).toEqual(nothingToWrite);
   });
 
+  test('is read from every MySQL ALTER TABLE rename spelling, and never from a column rename', () => {
+    const renames = (sql: string) =>
+      defineMysqlDdl({ namespace: 'app' }).migrationChangeSince(null, sql).renamedTables;
+    for (const sql of [
+      'ALTER TABLE `Invoice` RENAME AS `Bill`;',
+      'ALTER TABLE `Invoice` RENAME `Bill`;',
+      "ALTER TABLE `Invoice` ADD COLUMN `tag` VARCHAR(9) DEFAULT 'a,\\'b', RENAME TO `Bill`;",
+    ])
+      expect(renames(sql)).toEqual(['Invoice']);
+    for (const sql of [
+      'ALTER TABLE `Invoice` RENAME COLUMN `a` TO `b`;',
+      'ALTER TABLE `Invoice` RENAME INDEX `a` TO `b`, RENAME KEY `c` TO `d`;',
+    ])
+      expect(renames(sql)).toBeUndefined();
+    expect(
+      at().migrationChangeSince(null, 'ALTER TABLE "Invoice" RENAME "amount" TO "total";'),
+    ).not.toHaveProperty('renamedTables');
+  });
+
+  test('keeps what the migration created on a table swapped in under the old name', () => {
+    const swap =
+      'ALTER TABLE "Invoice" RENAME TO "Invoice_old";\nALTER TABLE "Invoice_new" RENAME TO "Invoice";';
+    const created = at('Invoice').migrationChangeSince(null, swap);
+    expect(created.renamedTables).toEqual(['Invoice', 'Invoice_new']);
+    const replayed = at('Invoice').replayMigrationChanges([created]);
+    expect(at('Invoice').migrationSqlParts(replayed)).toEqual(nothingToWrite);
+
+    const mysqlInvoice = defineMysqlDdl({
+      namespace: 'app',
+      tables: { Invoice: { checkConstraints: { positive: '`amount` > 0' } } },
+    });
+    const mysqlSwap = mysqlInvoice.migrationChangeSince(
+      null,
+      'RENAME TABLE Invoice TO Invoice_old, Invoice_new TO Invoice;',
+    );
+    expect(
+      mysqlInvoice.migrationSqlParts(mysqlInvoice.replayMigrationChanges([mysqlSwap])),
+    ).toEqual(nothingToWrite);
+  });
+
+  test('still refuses an object the swapped-out table kept', () => {
+    const first = at('Invoice').migrationChangeSince(null);
+    const swap = at('Invoice').migrationChangeSince(
+      at('Invoice').replayMigrationChanges([first]),
+      'ALTER TABLE "Invoice" RENAME TO "Invoice_old";\nALTER TABLE "Invoice_new" RENAME TO "Invoice";',
+    );
+    expect(() => at('Invoice').replayMigrationChanges([first, swap])).toThrow(
+      /still holds Invoice/,
+    );
+  });
+
   test('is read from MySQL RENAME TABLE lists and other schemas are left alone', () => {
     const empty = defineMysqlDdl({ namespace: 'app', schema: 'db' });
     expect(

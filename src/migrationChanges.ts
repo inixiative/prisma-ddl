@@ -137,6 +137,7 @@ export const replayMigrationChanges = <Definition extends DefinitionShape>(
     for (const [key, object] of held)
       if (dropped.has(dialect.tableKeyOf(object.path[0]))) held.delete(key);
 
+    const inherited = new Map(held);
     for (const object of change.objects) {
       const [table, field, name] = object.path;
       const objectName = dialect.objectNameOf(scope.namespace, table, name);
@@ -152,9 +153,12 @@ export const replayMigrationChanges = <Definition extends DefinitionShape>(
       if (!isDrop) held.set(pathKey(object.path), { ...object, claims });
     }
     const renamed = new Set((change.renamedTables ?? []).map(dialect.tableKeyOf));
-    const stranded = [...held.values()].filter(({ path }) =>
-      renamed.has(dialect.tableKeyOf(path[0])),
-    );
+    // Only what the table held before this migration and the migration left alone moved with it;
+    // an object the migration created belongs to whatever table took the name.
+    const stranded = [...held.entries()]
+      .filter(([key, object]) => inherited.get(key) === object)
+      .map(([, object]) => object)
+      .filter(({ path }) => renamed.has(dialect.tableKeyOf(path[0])));
     if (stranded.length > 0)
       throw new DdlError(
         'invalidDefinition',
