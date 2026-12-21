@@ -24,12 +24,13 @@ const isFunctionOrType = (sql: string, start: number, end: number): boolean => {
   return before.endsWith('::') || /(?:^|[^A-Za-z0-9_$])AS$/i.test(before);
 };
 
+type ColumnDialect = 'postgresql' | 'mysql' | 'sqlite';
+
 /**
  * Whether `sql` names `column` outside string literals and comments, as the dialect reads it: a
- * PostgreSQL `"quoted"` identifier exactly, a MySQL `` `quoted` `` or SQLite `"quoted"` one in any case, a bare word in
- * any case (erring toward yes).
+ * PostgreSQL `"quoted"` identifier exactly, a MySQL `` `quoted` `` or SQLite `"quoted"` one in any
+ * case, a bare word in any case (erring toward yes).
  */
-type ColumnDialect = 'postgresql' | 'mysql' | 'sqlite';
 
 const sqlNamesColumn = (sql: string, column: string, dialect: ColumnDialect): boolean => {
   // SQLite also takes MySQL's backticks and SQL Server's brackets.

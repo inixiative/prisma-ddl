@@ -685,7 +685,7 @@ describe('a column Prisma drops', () => {
       'ALTER TABLE `Invoice` DROP COLUMN `amount`;\nALTER TABLE `Invoice` ADD COLUMN `amount` BIGINT NULL;';
     const positive = mysql({ positive: '`amount` > 0' });
     expect(() => positive.composeMigrationSql(positive.definition, swapAmount)).toThrow(
-      /MySQL drops check 'Invoice.positive' with column 'amount'/,
+      /MySQL cannot keep 'Invoice.positive' across dropping column 'amount'/,
     );
     const status = mysql({ status: "`status` IN ('draft', 'paid')" });
     const dropPaid = 'ALTER TABLE `Invoice` DROP COLUMN `paid`;';
@@ -724,6 +724,12 @@ describe('a column Prisma drops', () => {
         },
       },
     });
+    expect(() =>
+      invoice.composeMigrationSql(
+        invoice.definition,
+        'ALTER TABLE `Invoice` DROP COLUMN `body`, ADD COLUMN `body` TEXT;',
+      ),
+    ).toThrow(/MySQL cannot keep 'Invoice.bodyLength' across dropping column 'body'/);
     const replace = [
       'CREATE TABLE Invoice_new (amount BIGINT, body TEXT);',
       'INSERT INTO Invoice_new SELECT amount, body FROM Invoice;',

@@ -183,8 +183,8 @@ export const renderSpecDelta = <Item extends { readonly table: string }>(params:
 
   for (const item of current) {
     const prevItem = prevByKey.get(keyOf(item));
-    const tableRebuilt = isRebuilt?.(item) ?? false;
-    if (prevItem && digestOf(prevItem) === digestOf(item) && !tableRebuilt) {
+    const removedByPrisma = isRebuilt?.(item) ?? false;
+    if (prevItem && digestOf(prevItem) === digestOf(item) && !removedByPrisma) {
       continue;
     }
     if (prevItem) drops.push(renderDrop(prevItem));

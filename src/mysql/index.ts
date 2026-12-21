@@ -130,10 +130,15 @@ export const defineDdl = (input: MysqlDdlDefinition): MysqlDdlHandle => {
         `MySQL drops '${object.table}.${object.key}' with its table; remove it in this migration's definition and add it again in the next`,
       );
     }
-    for (const check of spec.checks) {
-      const column = [...(droppedColumns.get(check.table) ?? [])].find((name) =>
+    // A check that uses only the column goes with it; a functional index stops the drop.
+    const declared = [
+      ...spec.checks.map((object) => ({ object, field: 'checkConstraints' as const })),
+      ...spec.expressionIndexes.map((object) => ({ object, field: 'expressionIndexes' as const })),
+    ];
+    for (const { object, field } of declared) {
+      const column = [...(droppedColumns.get(object.table) ?? [])].find((name) =>
         declarationUsesColumn(
-          definition.tables?.[check.table]?.checkConstraints?.[check.key],
+          definition.tables?.[object.table]?.[field]?.[object.key],
           name,
           'mysql',
         ),
@@ -141,7 +146,7 @@ export const defineDdl = (input: MysqlDdlDefinition): MysqlDdlHandle => {
       if (column !== undefined)
         throw new DdlError(
           'invalidDefinition',
-          `MySQL drops check '${check.table}.${check.key}' with column '${column}'; remove the check in this migration's definition and add it again in the next`,
+          `MySQL cannot keep '${object.table}.${object.key}' across dropping column '${column}'; remove it in this migration's definition and add it again in the next`,
         );
     }
     const parts = migrationSqlParts(previous);
