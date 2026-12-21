@@ -14,6 +14,17 @@ const WORD_START = /[A-Za-z_\u0080-\uffff]/;
 const WORD_PART = /[A-Za-z0-9_$\u0080-\uffff]/;
 
 /**
+ * Whether the bare word at `start`..`end` names a function or a type rather than a column: it is
+ * called (`year(`), cast to (`::date`, `CAST(x AS date)`), or types a literal (`date '2020-01-01'`).
+ */
+const isFunctionOrType = (sql: string, start: number, end: number): boolean => {
+  const after = sql.slice(end).trimStart();
+  if (after.startsWith('(') || after.startsWith("'")) return true;
+  const before = sql.slice(0, start).trimEnd();
+  return before.endsWith('::') || /(?:^|[^A-Za-z0-9_$])AS$/i.test(before);
+};
+
+/**
  * Whether `sql` names `column` outside string literals and comments, as the dialect reads it: a
  * PostgreSQL `"quoted"` identifier exactly, a MySQL `` `quoted` `` one in any case, a bare word in
  * any case (erring toward yes).
@@ -46,7 +57,8 @@ const sqlNamesColumn = (sql: string, column: string, dialect: 'postgresql' | 'my
     }
     let end = i + 1;
     while (end < sql.length && WORD_PART.test(sql[end] ?? '')) end++;
-    if (sql.slice(i, end).toLowerCase() === column.toLowerCase()) return true;
+    if (sql.slice(i, end).toLowerCase() === column.toLowerCase() && !isFunctionOrType(sql, i, end))
+      return true;
     i = end;
   }
   return false;

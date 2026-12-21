@@ -741,6 +741,50 @@ describe('a column Prisma drops', () => {
     expect(empty.replayMigrationChanges([doubled, dropDoubled])?.tables).toEqual({});
   });
 
+  test('a function or type of the column’s name is not a use', () => {
+    const recent = defineMysqlDdl({
+      namespace: 'app',
+      tables: { Event: { checkConstraints: { recent: 'YEAR(`startsAt`) >= 2000' } } },
+    });
+    const dropYear = 'ALTER TABLE `Event` DROP COLUMN `year`;';
+    expect(recent.composeMigrationSql(recent.definition, dropYear)).toBe(dropYear);
+
+    const booking = defineDdl({
+      namespace: 'app',
+      tables: {
+        Booking: {
+          expressionIndexes: {
+            startsOn: { expression: '("startsAt"::date)' },
+            named: { expression: 'lower("name")' },
+          },
+          checkConstraints: {
+            cast: 'CAST("startsAt" AS date) > date \'2020-01-01\'',
+            uses: '"date" IS NOT NULL',
+          },
+        },
+      },
+    });
+    const empty = defineDdl({ namespace: 'app' });
+    const dropDate = empty.migrationChangeSince(
+      null,
+      'ALTER TABLE "Booking" DROP COLUMN "date", ADD COLUMN "date" TIMESTAMP(3);',
+    );
+    const dropLower = empty.migrationChangeSince(
+      null,
+      'ALTER TABLE "Booking" DROP COLUMN "lower";',
+    );
+    const replayed = empty.replayMigrationChanges([
+      booking.migrationChangeSince(null),
+      dropDate,
+      dropLower,
+    ]);
+    expect(Object.keys(replayed?.tables?.Booking?.expressionIndexes ?? {})).toEqual([
+      'startsOn',
+      'named',
+    ]);
+    expect(Object.keys(replayed?.tables?.Booking?.checkConstraints ?? {})).toEqual(['cast']);
+  });
+
   test('a swapped column is dropped by the name the declarations use', () => {
     const swap = [
       'ALTER TABLE "Invoice" RENAME COLUMN "amount" TO "old_amount";',
