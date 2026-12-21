@@ -32,7 +32,7 @@ Each command is Prisma's, by the same name and flags, with the managed DDL aroun
 | `prisma-ddl migrate dev` | `replayMigrationChanges`, `migrationSqlParts`, `composeMigrationSql`, `migrationChangeSince`, `verify` |
 | `prisma-ddl migrate deploy` | `prebuildConcurrentPrismaIndexes` (PostgreSQL), then after Prisma `verify` |
 | `prisma-ddl migrate status` | `verify` |
-| `prisma-ddl migrate diff` | `replayMigrationChanges`, `migrationSqlParts`, `composeMigrationSql`, `migrationChangeSince` |
+| `prisma-ddl migrate diff` | `replayMigrationChanges`, `migrationSqlParts`, `composeMigrationSql`, `migrationChangeSince`; from the database, `verify` |
 
 ## Handle methods (`PostgresDdlHandle`, `MysqlDdlHandle`, `SqliteDdlHandle`)
 

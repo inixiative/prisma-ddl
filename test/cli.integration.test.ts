@@ -228,6 +228,18 @@ describe('prisma-ddl command: PostgreSQL', () => {
     expect(second.err).toContain('built User_age_idx concurrently.');
     expect(second.code).toBe(0);
 
+    const compare = [
+      'migrate',
+      'diff',
+      '--from-config-datasource',
+      '--to-schema',
+      'schema.prisma',
+      '--exit-code',
+    ];
+    const matching = project.run(compare, url);
+    expect(matching.out).not.toContain('Managed DDL');
+    expect(matching.code).toBe(0);
+
     const status = project.run(['migrate', 'status'], url);
     expect(status.err).toContain('managed DDL verified.');
     expect(status.code).toBe(0);
@@ -238,6 +250,9 @@ describe('prisma-ddl command: PostgreSQL', () => {
     const drifted = project.run(['migrate', 'status'], url);
     expect(drifted.err).toContain('missing ixddl_cli_User$agePositive');
     expect(drifted.code).toBe(1);
+    const differing = project.run(compare, url);
+    expect(differing.out).toContain('[!] missing ixddl_cli_User$agePositive');
+    expect(differing.code).toBe(2);
   }, 180_000);
 
   test('migrate dev writes the DDL into the migration and stops; the next run applies it', async () => {
@@ -297,9 +312,10 @@ describe('prisma-ddl command: PostgreSQL', () => {
       [['db', 'push', '--url', url], 'reads the database from prisma.config.ts'],
       [['db', 'push', '--force-reset'], '--force-reset drops the schema'],
       [['migrate', 'deploy', '--accept-data-loss'], "Unknown option '--accept-data-loss'"],
+      [['migrate', 'diff', '--from-schema', 'a', '--to-schema', 'b'], 'For any other comparison'],
       [
-        ['migrate', 'diff', '--from-config-datasource', '--to-schema', 'x'],
-        'For any other comparison',
+        ['migrate', 'diff', '--from-config-datasource', '--to-schema', 'b', '--script'],
+        'has no SQL to write for it',
       ],
       [['db', 'push', '--ddl', 'nowhere.ts'], '--ddl nowhere.ts: no such file.'],
     ];
