@@ -73,20 +73,52 @@ export const unquoteIdentifier = (raw: string): string => {
   return trimmed;
 };
 
+export type SqlLexOptions = { readonly nestedComments?: boolean; readonly dialect?: 'mysql' };
+
 /**
- * Split a SQL script into top-level statement spans, respecting single/double/backtick quotes,
- * PostgreSQL `E'...'` and dollar-quoted strings, and line and block comments (nested unless told otherwise).
- * With `dialect: 'mysql'`, strings take backslash escapes, `#` starts a comment, comments never
- * nest, and neither `E'...'` nor dollar quoting exists.
+ * When a comment, string or quoted identifier starts at `i`, the index just past it; otherwise
+ * `undefined`. PostgreSQL `E'...'` and dollar-quoted strings count; with `dialect: 'mysql'`, strings
+ * take backslash escapes, `#` starts a comment, comments never nest, and neither `E'...'` nor dollar
+ * quoting exists.
+ */
+export const skipSqlLiteralOrComment = (
+  sql: string,
+  i: number,
+  { nestedComments = true, dialect }: SqlLexOptions = {},
+): number | undefined => {
+  const mysql = dialect === 'mysql';
+  const ch = sql[i] ?? '';
+  const next = sql[i + 1];
+  // MySQL starts a `--` comment only before whitespace or the end.
+  if (ch === '-' && next === '-' && (!mysql || /^\s?$/.test(sql[i + 2] ?? '')))
+    return skipLineComment(sql, i, 2);
+  if (mysql && ch === '#') return skipLineComment(sql, i, 1);
+  if (ch === '/' && next === '*') return skipBlockComment(sql, i, nestedComments && !mysql);
+  const wordBefore = /[A-Za-z0-9_$]/.test(sql[i - 1] ?? '');
+  if (!mysql && (ch === 'E' || ch === 'e') && next === "'" && !wordBefore)
+    return skipDelimited(sql, i + 1, "'", true);
+  if (ch === "'" || ch === '"' || ch === '`') return skipDelimited(sql, i, ch, mysql && ch !== '`');
+  if (!mysql && ch === '$' && !wordBefore) return skipDollarQuoted(sql, i) ?? undefined;
+  return undefined;
+};
+
+const isComment = (sql: string, i: number, mysql: boolean): boolean => {
+  const ch = sql[i];
+  const next = sql[i + 1];
+  if (ch === '/' && next === '*') return true;
+  if (mysql && ch === '#') return true;
+  return ch === '-' && next === '-' && (!mysql || /^\s?$/.test(sql[i + 2] ?? ''));
+};
+
+/**
+ * Split a SQL script into top-level statement spans, respecting comments, strings and quoted
+ * identifiers as `skipSqlLiteralOrComment` reads them.
  */
 export const splitSqlStatements = (
   sql: string,
-  {
-    nestedComments = true,
-    dialect,
-  }: { readonly nestedComments?: boolean; readonly dialect?: 'mysql' } = {},
+  options: SqlLexOptions = {},
 ): SqlStatementSpan[] => {
-  const mysql = dialect === 'mysql';
+  const mysql = options.dialect === 'mysql';
   const spans: SqlStatementSpan[] = [];
   let start = 0;
   let i = 0;
@@ -100,19 +132,8 @@ export const splitSqlStatements = (
 
   while (i < sql.length) {
     const ch = sql[i] ?? '';
-    const next = sql[i + 1];
-
-    // MySQL starts a `--` comment only before whitespace or the end.
-    if (ch === '-' && next === '-' && (!mysql || /^\s?$/.test(sql[i + 2] ?? ''))) {
-      i = skipLineComment(sql, i, 2);
-      continue;
-    }
-    if (mysql && ch === '#') {
-      i = skipLineComment(sql, i, 1);
-      continue;
-    }
-    if (ch === '/' && next === '*') {
-      i = skipBlockComment(sql, i, nestedComments && !mysql);
+    if (isComment(sql, i, mysql)) {
+      i = skipSqlLiteralOrComment(sql, i, options) ?? i + 1;
       continue;
     }
     if (ch === ';') {
@@ -125,16 +146,7 @@ export const splitSqlStatements = (
       continue;
     }
     codeStart ??= i;
-    const wordBefore = /[A-Za-z0-9_$]/.test(sql[i - 1] ?? '');
-    if (!mysql && (ch === 'E' || ch === 'e') && next === "'" && !wordBefore) {
-      i = skipDelimited(sql, i + 1, "'", true);
-    } else if (ch === "'" || ch === '"' || ch === '`') {
-      i = skipDelimited(sql, i, ch, mysql && ch !== '`');
-    } else if (!mysql && ch === '$' && !wordBefore) {
-      i = skipDollarQuoted(sql, i) ?? i + 1;
-    } else {
-      i++;
-    }
+    i = skipSqlLiteralOrComment(sql, i, options) ?? i + 1;
   }
 
   flush(sql.length);

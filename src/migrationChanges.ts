@@ -1,3 +1,4 @@
+import { declarationUsesColumn } from './declarationUsesColumn';
 import { DdlError } from './errors';
 import { assertIdentifier, assertSimpleSqlName } from './naming';
 import type { PrismaTableChanges } from './prismaMigrations';
@@ -23,11 +24,17 @@ export type DdlMigrationChange = {
   /** PostgreSQL only. An extension is only ever added, never dropped. */
   readonly extensions?: readonly string[];
   /**
-   * Tables whose managed objects the migration's Prisma SQL removed: a dropped table, a dropped
-   * column, a SQLite rebuild. `composeMigrationSql` created the declared ones again, and `objects`
-   * lists every declared object on them.
+   * Tables the migration's Prisma SQL dropped, taking every managed object on them (on SQLite, a
+   * rebuild). Where `composeMigrationSql` created the declared ones again (PostgreSQL, SQLite),
+   * `objects` lists every declared object on them.
    */
   readonly clearedTables?: readonly string[];
+  /**
+   * Columns the migration's Prisma SQL dropped, by table. The database drops the managed objects
+   * that use one (PostgreSQL) or refuses the drop (MySQL); on PostgreSQL `composeMigrationSql`
+   * created the declared ones again, and `objects` lists them.
+   */
+  readonly droppedColumns?: Readonly<Record<string, readonly string[]>>;
   /**
    * Tables the migration's Prisma SQL renamed away (PostgreSQL and MySQL). Their managed objects go
    * with them under their old names, so replay refuses one that still holds any.
@@ -70,8 +77,13 @@ export type MigrationChangeDialect<Definition extends DefinitionShape> = {
   readonly dropFamilyOf?: (field: string) => string;
   /** A table name as the database compares it. */
   readonly tableKeyOf: (table: string) => string;
-  /** The tables in `schema` a Prisma migration's SQL clears or renames away. */
+  /** The tables in `schema` a Prisma migration's SQL drops, renames away or drops columns from. */
   readonly tableChangesOf: (prismaMigrationSql: string, schema?: string) => PrismaTableChanges;
+  /**
+   * Whether `composeMigrationSql` creates the declared objects of a dropped table, and those that
+   * use a dropped column, again after Prisma's SQL (PostgreSQL, SQLite).
+   */
+  readonly recreatesAfterPrismaDrops: boolean;
 };
 
 const pathKey = (path: DdlMigrationChangePath): string => JSON.stringify(path);
@@ -132,8 +144,19 @@ export const replayMigrationChanges = <Definition extends DefinitionShape>(
   const held = new Map<string, HeldObject>();
   for (const [index, change] of changes.entries()) {
     const cleared = new Set((change.clearedTables ?? []).map(dialect.tableKeyOf));
-    for (const [key, object] of held)
-      if (cleared.has(dialect.tableKeyOf(object.path[0]))) held.delete(key);
+    const droppedColumns = new Map(
+      Object.entries(change.droppedColumns ?? {}).map(([table, columns]) => [
+        dialect.tableKeyOf(table),
+        columns,
+      ]),
+    );
+    for (const [key, { path, declaration }] of held) {
+      const table = dialect.tableKeyOf(path[0]);
+      const usesDropped = (droppedColumns.get(table) ?? []).some((column) =>
+        declarationUsesColumn(declaration, column),
+      );
+      if (cleared.has(table) || usesDropped) held.delete(key);
+    }
 
     const inherited = new Map(held);
     for (const object of change.objects) {
@@ -174,16 +197,17 @@ export const replayMigrationChanges = <Definition extends DefinitionShape>(
 
 /**
  * What turns `previous` into `definition`. A declaration that renders the same SQL, such as a default
- * spelled out, is no change. Every declared object on a cleared table is listed, since
- * `composeMigrationSql` created it again.
+ * spelled out, is no change. When the dialect's `composeMigrationSql` created them again, every
+ * declared object on a dropped table, and every one that uses a dropped column, is listed.
  */
 export const migrationChangeSince = <Definition extends DefinitionShape>(
   previous: Definition | null,
   definition: Definition,
   dialect: MigrationChangeDialect<Definition>,
-  { cleared: clearedTables, renamed: renamedTables }: PrismaTableChanges = {
-    cleared: new Set(),
+  { dropped: clearedTables, renamed: renamedTables, droppedColumns }: PrismaTableChanges = {
+    dropped: new Set(),
     renamed: new Set(),
+    droppedColumns: new Map(),
   },
 ): DdlMigrationChange => {
   const { namespace, schema } = definition;
@@ -213,21 +237,36 @@ export const migrationChangeSince = <Definition extends DefinitionShape>(
     (extension) => !previousExtensions.has(extension),
   );
   const clearedKeys = new Set([...clearedTables].map(dialect.tableKeyOf));
-  const recreated = (table: string) => clearedKeys.has(dialect.tableKeyOf(table));
+  const droppedColumnsByKey = new Map(
+    [...droppedColumns].map(([table, columns]) => [dialect.tableKeyOf(table), [...columns]]),
+  );
+  const recreated = ({ path: [table], declaration }: DdlMigrationChangeObject) => {
+    if (!dialect.recreatesAfterPrismaDrops) return false;
+    const key = dialect.tableKeyOf(table);
+    if (clearedKeys.has(key)) return true;
+    return (droppedColumnsByKey.get(key) ?? []).some((column) =>
+      declarationUsesColumn(declaration, column),
+    );
+  };
+  const droppedColumnLists = [...droppedColumns].map(([table, columns]) => [
+    table,
+    [...columns].sort(),
+  ]);
 
   return structuredClone({
     namespace,
     ...(schema === undefined ? {} : { schema }),
     ...(addedExtensions.length === 0 ? {} : { extensions: addedExtensions }),
     ...(clearedTables.size === 0 ? {} : { clearedTables: [...clearedTables].sort() }),
+    ...(droppedColumnLists.length === 0
+      ? {}
+      : { droppedColumns: Object.fromEntries(droppedColumnLists) }),
     ...(renamedTables.size === 0 ? {} : { renamedTables: [...renamedTables].sort() }),
     objects: [
       ...previousObjects
         .filter(({ path }) => !declaredPaths.has(pathKey(path)))
         .map(({ path }) => ({ path, declaration: null })),
-      ...declaredObjects.filter(
-        (declared) => recreated(declared.path[0]) || !isUnchanged(declared),
-      ),
+      ...declaredObjects.filter((declared) => recreated(declared) || !isUnchanged(declared)),
     ],
   });
 };
@@ -240,6 +279,7 @@ const CHANGE_KEYS = new Set([
   'schema',
   'extensions',
   'clearedTables',
+  'droppedColumns',
   'renamedTables',
   'objects',
 ]);
@@ -262,8 +302,8 @@ const assertMigrationChange = (
   index: number,
   fields: ReadonlySet<string>,
 ): DdlMigrationChange => {
-  const { namespace, schema, extensions, clearedTables, renamedTables, objects } = (change ??
-    {}) as Record<string, unknown>;
+  const { namespace, schema, extensions, clearedTables, droppedColumns, renamedTables, objects } =
+    (change ?? {}) as Record<string, unknown>;
   const valid =
     typeof change === 'object' &&
     change !== null &&
@@ -272,6 +312,11 @@ const assertMigrationChange = (
     (schema === undefined || typeof schema === 'string') &&
     (extensions === undefined || isStringList(extensions)) &&
     (clearedTables === undefined || isStringList(clearedTables)) &&
+    (droppedColumns === undefined ||
+      (typeof droppedColumns === 'object' &&
+        droppedColumns !== null &&
+        !Array.isArray(droppedColumns) &&
+        Object.values(droppedColumns).every(isStringList))) &&
     (renamedTables === undefined || isStringList(renamedTables)) &&
     Array.isArray(objects) &&
     objects.every((object) => isChangeObject(object, fields));

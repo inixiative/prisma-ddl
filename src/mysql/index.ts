@@ -2,7 +2,7 @@ import { copyPlainDefinition } from '../definitionCopy';
 import { type MigrationChangeDialect, makeMigrationChangeMethods } from '../migrationChanges';
 import { managedObjectName } from '../naming';
 import { extractTableChanges, spliceDdlIntoSql } from '../prismaMigrations';
-import { asciiLower, makeVerifyOrThrow, previousSpecOf, renderSpecDelta } from '../reconcile';
+import { makeVerifyOrThrow, previousSpecOf, renderSpecDelta } from '../reconcile';
 import type { MigrationSqlParts } from '../types';
 import {
   MYSQL_MAX_IDENTIFIER_BYTES,
@@ -47,7 +47,6 @@ export type {
 const renderMysqlDelta = (
   spec: NormalizedMysqlSpec,
   previous: NormalizedMysqlSpec | null,
-  clearedTables?: ReadonlySet<string>,
 ): { readonly drops: readonly string[]; readonly creates: readonly string[] } => {
   const checks = renderSpecDelta({
     current: spec.checks,
@@ -56,7 +55,6 @@ const renderMysqlDelta = (
     digestOf: (c) => c.specDigest,
     renderDrop: (c) => renderMysqlCheckDropSql(c.table, c.objectName, spec.schema),
     renderCreate: (c) => [renderMysqlCheckAddSql(c, spec.schema)],
-    rebuiltTables: clearedTables,
   });
   const indexes = renderSpecDelta({
     current: spec.expressionIndexes,
@@ -65,7 +63,6 @@ const renderMysqlDelta = (
     digestOf: (i) => i.specDigest,
     renderDrop: (i) => renderMysqlIndexDropSql(i.table, i.objectName, spec.schema),
     renderCreate: (i) => [renderMysqlExpressionIndexCreateSql(i, spec.schema)],
-    rebuiltTables: clearedTables,
   });
   return {
     drops: [...indexes.drops, ...checks.drops],
@@ -78,11 +75,14 @@ const mysqlMigrationChanges: MigrationChangeDialect<MysqlDdlDefinition> = {
   fields: MYSQL_TABLE_KEYS,
   objectNameOf: (namespace, table, key) =>
     managedObjectName(namespace, table, key, MYSQL_MAX_IDENTIFIER_BYTES),
-  claimsOf: (field, table, objectName) =>
-    mysqlNameClaimsOf(field, table, objectName, { exactTable: true }),
-  // MySQL on Unix keeps table names' case, and Prisma writes each table as the database names it.
+  claimsOf: mysqlNameClaimsOf,
+  // A dropped or renamed table is matched as the database names it: MySQL on Unix keeps table
+  // names' case, and Prisma writes each table as its schema spells it. Index names in a table
+  // still fold, as the definition's uniqueness check folds them.
   tableKeyOf: (table) => table,
   tableChangesOf: (sql, schema) => extractTableChanges(sql, 'mysql', schema),
+  // MySQL refuses to drop a column a managed check or index uses, so nothing is lost silently.
+  recreatesAfterPrismaDrops: false,
 };
 
 /** Declare MySQL 8 DDL objects managed alongside Prisma (`checkConstraints`, `expressionIndexes`). */
@@ -98,31 +98,20 @@ export const defineDdl = (input: MysqlDdlDefinition): MysqlDdlHandle => {
   const verify = (connection: Parameters<MysqlDdlHandle['verify']>[0]) =>
     verifyMysqlDdl(connection, spec);
 
-  const renderMigrationSqlParts = (
-    previous: MysqlDdlDefinition | null,
-    clearedTables?: ReadonlySet<string>,
-  ): MigrationSqlParts => {
+  const migrationSqlParts = (previous: MysqlDdlDefinition | null): MigrationSqlParts => {
     const prevSpec = previousSpecOf(previous, spec, normalizeMysqlInput);
-    const delta = renderMysqlDelta(spec, prevSpec, clearedTables);
+    const delta = renderMysqlDelta(spec, prevSpec);
     return {
       before: delta.drops.join('\n\n'),
       after: delta.creates.join('\n\n'),
     };
   };
-  const migrationSqlParts = (previous: MysqlDdlDefinition | null): MigrationSqlParts =>
-    renderMigrationSqlParts(previous);
-
-  /** The tables Prisma's SQL clears, as `renderSpecDelta` compares them, so their objects are created again. */
-  const clearedTablesOf = (prismaMigrationSql: string): ReadonlySet<string> =>
-    new Set(
-      [...extractTableChanges(prismaMigrationSql, 'mysql', spec.schema).cleared].map(asciiLower),
-    );
 
   const composeMigrationSql = (
     previous: MysqlDdlDefinition | null,
     prismaMigrationSql = '',
   ): string => {
-    const parts = renderMigrationSqlParts(previous, clearedTablesOf(prismaMigrationSql));
+    const parts = migrationSqlParts(previous);
     return spliceDdlIntoSql(prismaMigrationSql, parts.before, parts.after);
   };
 

@@ -50,7 +50,7 @@ const renderSqliteDelta = (
     digestOf: (i) => i.specDigest,
     renderDrop: (i) => renderSqliteIndexDropSql(i.objectName),
     renderCreate: (i) => [renderSqliteExpressionIndexCreateSql(i)],
-    rebuiltTables,
+    isRebuilt: (i) => rebuiltTables?.has(asciiLower(i.table)) ?? false,
   });
 };
 
@@ -62,7 +62,12 @@ const sqliteMigrationChanges: MigrationChangeDialect<SqliteDdlDefinition> = {
   claimsOf: sqliteNameClaimsOf,
   tableKeyOf: asciiLower,
   // A renamed SQLite table keeps its indexes, and SQLite drops an index by name alone.
-  tableChangesOf: (sql) => ({ cleared: extractRebuiltSqliteTables(sql), renamed: new Set() }),
+  tableChangesOf: (sql) => ({
+    dropped: extractRebuiltSqliteTables(sql),
+    renamed: new Set(),
+    droppedColumns: new Map(),
+  }),
+  recreatesAfterPrismaDrops: true,
 };
 
 /** Declare SQLite DDL objects managed alongside Prisma (`expressionIndexes`). */

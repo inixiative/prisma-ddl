@@ -448,18 +448,15 @@ describe('a table Prisma dropped', () => {
     expect(invoice.migrationSqlParts(replayed)).toEqual(nothingToWrite);
   });
 
-  test('keeps `Invoice`’s index when another branch’s `invoice` with the same key is dropped', () => {
+  test('replays one MySQL index key that two branches put on `Invoice` and `invoice`', () => {
+    // The definition's check folds the table, so replay holds one of them, never both.
     const index = { expressionIndexes: { emailLower: { expression: '(lower(`email`))' } } };
     const at = (table: string) => defineMysqlDdl({ namespace: 'app', tables: { [table]: index } });
-    const empty = defineMysqlDdl({ namespace: 'app' });
-    const a = at('Invoice').migrationChangeSince(null);
-    const b = at('invoice').migrationChangeSince(null);
-    const dropLower = at('Invoice').migrationChangeSince(
-      at('Invoice').definition,
-      'DROP TABLE `invoice`;',
-    );
-    const replayed = empty.replayMigrationChanges([a, b, dropLower]);
-    expect(at('Invoice').migrationSqlParts(replayed)).toEqual(nothingToWrite);
+    const replayed = at('invoice').replayMigrationChanges([
+      at('Invoice').migrationChangeSince(null),
+      at('invoice').migrationChangeSince(null),
+    ]);
+    expect(Object.keys(replayed?.tables ?? {})).toEqual(['invoice']);
   });
 
   test('refuses one MySQL index key on two tables that differ only in case, as before', () => {
@@ -633,7 +630,8 @@ describe('a column Prisma drops', () => {
   test('is recorded, so replay holds the object composeMigrationSql created again', () => {
     const first = invoice.migrationChangeSince(null);
     const retyped = invoice.migrationChangeSince(invoice.replayMigrationChanges([first]), retype);
-    expect(retyped.clearedTables).toEqual(['Invoice']);
+    expect(retyped).not.toHaveProperty('clearedTables');
+    expect(retyped.droppedColumns).toEqual({ Invoice: ['amount'] });
     expect(retyped.objects.map(({ path }) => path.join('.'))).toEqual([
       'Invoice.checkConstraints.positive',
     ]);
@@ -642,21 +640,64 @@ describe('a column Prisma drops', () => {
     );
   });
 
-  test('is read on MySQL too, and a dropped key or check is not a dropped column', () => {
+  test('leaves alone what does not use the column, on another branch too', () => {
+    const at = (checks: Record<string, string>) =>
+      defineDdl({ namespace: 'app', tables: { T: { checkConstraints: checks } } });
+    const empty = defineDdl({ namespace: 'app' });
+    const addOnB = at({ x: '"b" > 0' }).migrationChangeSince(null);
+    const addOnA = at({ y: '"a" > 0' }).migrationChangeSince(null);
+    const dropA = empty.migrationChangeSince(
+      null,
+      'ALTER TABLE "T" DROP COLUMN "a", ADD COLUMN "a" INTEGER;',
+    );
+    expect(dropA.droppedColumns).toEqual({ T: ['a'] });
+    const replayed = empty.replayMigrationChanges([addOnB, addOnA, dropA]);
+    expect(replayed?.tables).toEqual({ T: { checkConstraints: { x: '"b" > 0' } } });
+
+    const keepsB = at({ x: '"b" > 0' }).composeMigrationSql(
+      at({ x: '"b" > 0' }).definition,
+      'ALTER TABLE "T" DROP COLUMN "a";',
+    );
+    expect(keepsB).toBe('ALTER TABLE "T" DROP COLUMN "a";');
+  });
+
+  test('is found past a dollar-quoted or escaped default', () => {
+    // Prisma 7.10.1 with `@default(dbgenerated("$$O'Reilly$$"))` beside the type change.
+    for (const tag of ["$$O'Reilly$$", "E'O\\'Reilly'"]) {
+      const sql = `ALTER TABLE "Invoice" ALTER COLUMN "tag" SET DEFAULT ${tag},\nDROP COLUMN "amount",\nADD COLUMN     "amount" INTEGER;`;
+      expect(invoice.migrationChangeSince(invoice.definition, sql).droppedColumns).toEqual({
+        Invoice: ['amount'],
+      });
+      expect(invoice.composeMigrationSql(invoice.definition, sql)).toContain('ADD CONSTRAINT');
+    }
+  });
+
+  test('on PostgreSQL rebuilds only the table of that exact name', () => {
+    const sql = invoice.composeMigrationSql(invoice.definition, 'DROP TABLE "invoice";');
+    expect(sql).toBe('DROP TABLE "invoice";');
+  });
+
+  test('is left to MySQL, which refuses to drop a column a check uses', () => {
     const mysql = defineMysqlDdl({
       namespace: 'app',
       tables: { Invoice: { checkConstraints: { positive: '`amount` > 0' } } },
     });
-    const sql = mysql.composeMigrationSql(mysql.definition, 'ALTER TABLE `Invoice` DROP `amount`;');
-    expect(sql.indexOf('DROP CHECK')).toBeLessThan(sql.indexOf('DROP `amount`'));
-    expect(sql.indexOf('ADD CONSTRAINT')).toBeGreaterThan(sql.indexOf('DROP `amount`'));
+    const dropAmount = 'ALTER TABLE `Invoice` DROP `amount`;';
+    expect(mysql.composeMigrationSql(mysql.definition, dropAmount)).toBe(dropAmount);
+    const change = mysql.migrationChangeSince(mysql.definition, dropAmount);
+    expect(change).toEqual({
+      namespace: 'app',
+      droppedColumns: { Invoice: ['amount'] },
+      objects: [],
+    });
     for (const statement of [
       'ALTER TABLE `Invoice` DROP INDEX `a`;',
       'ALTER TABLE `Invoice` DROP CHECK `b`, DROP FOREIGN KEY `c`;',
     ])
-      expect(mysql.migrationChangeSince(mysql.definition, statement)).not.toHaveProperty(
-        'clearedTables',
-      );
+      expect(mysql.migrationChangeSince(mysql.definition, statement)).toEqual({
+        namespace: 'app',
+        objects: [],
+      });
   });
 });
 

@@ -163,9 +163,10 @@ export const renderSpecDelta = <Item extends { readonly table: string }>(params:
   readonly digestOf: (item: Item) => string;
   readonly renderDrop: (item: Item) => string;
   readonly renderCreate: (item: Item) => readonly string[];
-  readonly rebuiltTables?: ReadonlySet<string>;
+  /** Whether Prisma's SQL removed `item` with its table or column, so it is created again even if unchanged. */
+  readonly isRebuilt?: (item: Item) => boolean;
 }): SpecDeltaChunks => {
-  const { current, previous, keyOf, digestOf, renderDrop, renderCreate, rebuiltTables } = params;
+  const { current, previous, keyOf, digestOf, renderDrop, renderCreate, isRebuilt } = params;
   const drops: string[] = [];
   const creates: string[] = [];
 
@@ -182,7 +183,7 @@ export const renderSpecDelta = <Item extends { readonly table: string }>(params:
 
   for (const item of current) {
     const prevItem = prevByKey.get(keyOf(item));
-    const tableRebuilt = rebuiltTables?.has(asciiLower(item.table)) ?? false;
+    const tableRebuilt = isRebuilt?.(item) ?? false;
     if (prevItem && digestOf(prevItem) === digestOf(item) && !tableRebuilt) {
       continue;
     }

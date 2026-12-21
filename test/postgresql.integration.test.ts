@@ -502,9 +502,9 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
       project.writeSchema(withAmount('Int?'));
       const toInt = project.prisma([...DIFF_AGAINST_DATABASE, '--script'], baseUrl);
       expect(toInt.out).toContain('DROP COLUMN "amount"');
-      expect(ddlV3.migrationChangeSince(ddlV3.definition, toInt.out).clearedTables).toEqual([
-        'Invoice',
-      ]);
+      expect(ddlV3.migrationChangeSince(ddlV3.definition, toInt.out).droppedColumns).toEqual({
+        Invoice: ['amount'],
+      });
       project.writeMigration(
         '3_amount_int',
         ddlV3.composeMigrationSql(ddlV3.definition, toInt.out),

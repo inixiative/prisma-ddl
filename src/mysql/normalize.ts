@@ -19,20 +19,16 @@ export const MYSQL_MAX_IDENTIFIER_BYTES = 64;
 
 /**
  * The names a MySQL object holds, without case: a check's across the database, an index's on its
- * table. A definition folds the table too, as this library's catalog reads group MySQL indexes by
- * table; replay keeps the table's case (`exactTable`), as MySQL on Unix does, so a dropped
- * `invoice` leaves `Invoice`'s index.
+ * table. The table is folded too, as this library's catalog reads group MySQL indexes by table.
  */
 export const mysqlNameClaimsOf = (
   field: string,
   table: string,
   objectName: string,
-  { exactTable = false }: { readonly exactTable?: boolean } = {},
-): readonly DdlNameClaim[] => {
-  const name = objectName.toLowerCase();
-  if (field === 'checkConstraints') return [{ scope: 'check', name }];
-  return [{ scope: `index:${exactTable ? table : table.toLowerCase()}`, name }];
-};
+): readonly DdlNameClaim[] =>
+  field === 'checkConstraints'
+    ? [{ scope: 'check', name: objectName.toLowerCase() }]
+    : [{ scope: `index:${table.toLowerCase()}`, name: objectName.toLowerCase() }];
 
 export type NormalizedMysqlExpressionIndex = {
   readonly kind: 'expressionIndex';
