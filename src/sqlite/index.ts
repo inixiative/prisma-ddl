@@ -1,7 +1,12 @@
+import { declarationUsesColumn } from '../declarationUsesColumn';
 import { copyPlainDefinition } from '../definitionCopy';
 import { type MigrationChangeDialect, makeMigrationChangeMethods } from '../migrationChanges';
 import { managedObjectName } from '../naming';
-import { extractRebuiltSqliteTables, spliceDdlIntoSql } from '../prismaMigrations';
+import {
+  extractRebuiltSqliteTables,
+  extractTableChanges,
+  spliceDdlIntoSql,
+} from '../prismaMigrations';
 import { asciiLower, makeVerifyOrThrow, previousSpecOf, renderSpecDelta } from '../reconcile';
 import type { MigrationSqlParts } from '../types';
 import {
@@ -41,7 +46,7 @@ export type {
 const renderSqliteDelta = (
   spec: NormalizedSqliteSpec,
   previous: NormalizedSqliteSpec | null,
-  rebuiltTables?: ReadonlySet<string>,
+  isRebuilt?: (index: NormalizedSqliteSpec['expressionIndexes'][number]) => boolean,
 ): { readonly drops: readonly string[]; readonly creates: readonly string[] } => {
   return renderSpecDelta({
     current: spec.expressionIndexes,
@@ -50,7 +55,8 @@ const renderSqliteDelta = (
     digestOf: (i) => i.specDigest,
     renderDrop: (i) => renderSqliteIndexDropSql(i.objectName),
     renderCreate: (i) => [renderSqliteExpressionIndexCreateSql(i)],
-    isRebuilt: (i) => rebuiltTables?.has(asciiLower(i.table)) ?? false,
+    isRebuilt: (i) => isRebuilt?.(i) ?? false,
+    dropsBeforeEachCreate: true,
   });
 };
 
@@ -61,15 +67,15 @@ const sqliteMigrationChanges: MigrationChangeDialect<SqliteDdlDefinition> = {
     managedObjectName(namespace, table, key, SQLITE_MAX_IDENTIFIER_BYTES),
   claimsOf: sqliteNameClaimsOf,
   tableKeyOf: asciiLower,
-  // A renamed SQLite table keeps its indexes, and SQLite drops an index by name alone.
+  // A renamed SQLite table keeps its indexes, and SQLite drops an index by name alone. A renamed
+  // column takes its indexes along: SQLite rewrites their expressions to the new name.
   tableChangesOf: (sql) => ({
     dropped: extractRebuiltSqliteTables(sql),
     renamed: new Set(),
-    droppedColumns: new Map(),
+    droppedColumns: extractTableChanges(sql, 'sqlite', 'main').droppedColumns,
   }),
   recreatesAfterPrismaDrops: true,
-  // SQLite rebuilds a table instead of dropping a column, so no change records a dropped column.
-  usesColumn: () => false,
+  usesColumn: (_field, declaration, column) => declarationUsesColumn(declaration, column, 'sqlite'),
 };
 
 /** Declare SQLite DDL objects managed alongside Prisma (`expressionIndexes`). */
@@ -100,7 +106,24 @@ export const defineDdl = (input: SqliteDdlDefinition): SqliteDdlHandle => {
   ): string => {
     const prevSpec = previousSpecOf(previous, spec, normalizeSqliteInput);
     const rebuiltTables = extractRebuiltSqliteTables(prismaMigrationSql);
-    const delta = renderSqliteDelta(spec, prevSpec, rebuiltTables);
+    const { droppedColumns } = extractTableChanges(prismaMigrationSql, 'sqlite', 'main');
+    const droppedColumnsOf = (table: string) =>
+      [...droppedColumns].flatMap(([name, columns]) =>
+        asciiLower(name) === asciiLower(table) ? [...columns] : [],
+      );
+    const delta = renderSqliteDelta(
+      spec,
+      prevSpec,
+      (index) =>
+        rebuiltTables.has(asciiLower(index.table)) ||
+        droppedColumnsOf(index.table).some((column) =>
+          declarationUsesColumn(
+            definition.tables?.[index.table]?.expressionIndexes?.[index.key],
+            column,
+            'sqlite',
+          ),
+        ),
+    );
     return spliceDdlIntoSql(
       prismaMigrationSql,
       delta.drops.join('\n\n'),

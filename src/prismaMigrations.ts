@@ -255,8 +255,12 @@ const IF_EXISTS_RE = /IF\s+EXISTS\b/iy;
  * `ALTER TABLE a RENAME TO b` (on MySQL in any
  * clause, also `RENAME AS b` or `RENAME b`) and MySQL's `RENAME TABLE a TO b, c TO d` rename one.
  */
-const tableEventsOf = (statement: string, mysql: boolean, trivia: RegExp): TableEvent[] => {
-  const lexOptions: SqlLexOptions = mysql ? { dialect: 'mysql' } : {};
+const tableEventsOf = (
+  statement: string,
+  mysql: boolean,
+  trivia: RegExp,
+  lexOptions: SqlLexOptions,
+): TableEvent[] => {
   const drop = DROP_TABLE_HEAD_RE.exec(statement);
   if (drop) {
     const reader = makeTableNameReader(statement, drop[0].length, trivia, lexOptions);
@@ -337,11 +341,14 @@ export type PrismaTableChanges = {
  */
 export const extractTableChanges = (
   sql: string,
-  dialect: 'postgresql' | 'mysql',
+  dialect: 'postgresql' | 'mysql' | 'sqlite',
   schema: string | undefined,
 ): PrismaTableChanges => {
   const mysql = dialect === 'mysql';
-  const unquote = mysql ? unquoteIdentifier : unquotePostgresIdentifier;
+  const unquote = dialect === 'postgresql' ? unquotePostgresIdentifier : unquoteIdentifier;
+  const lexOptions: SqlLexOptions = mysql
+    ? { dialect: 'mysql' }
+    : { nestedComments: dialect === 'postgresql' };
   const trivia = mysql ? MYSQL_TRIVIA_RE : POSTGRES_TRIVIA_RE;
   const inSchema = ({ qualifier, table }: StatementTableName): string | undefined => {
     if (qualifier !== undefined && schema === undefined)
@@ -359,9 +366,9 @@ export const extractTableChanges = (
   // Per table, each renamed column's name before the migration, so a swapped column is dropped by
   // the name declarations use.
   const originalColumnsOf = new Map<string, Map<string, string>>();
-  for (const span of splitSqlStatements(sql, mysql ? { dialect: 'mysql' } : {})) {
+  for (const span of splitSqlStatements(sql, lexOptions)) {
     const statement = sql.slice(span.codeStart, span.end).trim();
-    for (const event of tableEventsOf(statement, mysql, trivia)) {
+    for (const event of tableEventsOf(statement, mysql, trivia, lexOptions)) {
       if (event.kind === 'renamed') {
         const from = inSchema(event.from);
         const to = inSchema(event.to);

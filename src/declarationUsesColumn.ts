@@ -26,12 +26,17 @@ const isFunctionOrType = (sql: string, start: number, end: number): boolean => {
 
 /**
  * Whether `sql` names `column` outside string literals and comments, as the dialect reads it: a
- * PostgreSQL `"quoted"` identifier exactly, a MySQL `` `quoted` `` one in any case, a bare word in
+ * PostgreSQL `"quoted"` identifier exactly, a MySQL `` `quoted` `` or SQLite `"quoted"` one in any case, a bare word in
  * any case (erring toward yes).
  */
-const sqlNamesColumn = (sql: string, column: string, dialect: 'postgresql' | 'mysql'): boolean => {
+type ColumnDialect = 'postgresql' | 'mysql' | 'sqlite';
+
+const sqlNamesColumn = (sql: string, column: string, dialect: ColumnDialect): boolean => {
   const identifierQuote = dialect === 'mysql' ? '`' : '"';
-  const lexOptions = dialect === 'mysql' ? ({ dialect: 'mysql' } as const) : {};
+  const lexOptions =
+    dialect === 'mysql'
+      ? ({ dialect: 'mysql' } as const)
+      : { nestedComments: dialect === 'postgresql' };
   let i = 0;
   while (i < sql.length) {
     const ch = sql[i] ?? '';
@@ -41,7 +46,7 @@ const sqlNamesColumn = (sql: string, column: string, dialect: 'postgresql' | 'my
         .slice(i + 1, end - 1)
         .split(`${ch}${ch}`)
         .join(ch);
-      if (dialect === 'mysql' ? name.toLowerCase() === column.toLowerCase() : name === column)
+      if (dialect === 'postgresql' ? name === column : name.toLowerCase() === column.toLowerCase())
         return true;
       i = end;
       continue;
@@ -71,5 +76,5 @@ const sqlNamesColumn = (sql: string, column: string, dialect: 'postgresql' | 'my
 export const declarationUsesColumn = (
   declaration: unknown,
   column: string,
-  dialect: 'postgresql' | 'mysql',
+  dialect: ColumnDialect,
 ): boolean => sqlOf(declaration).some((sql) => sqlNamesColumn(sql, column, dialect));

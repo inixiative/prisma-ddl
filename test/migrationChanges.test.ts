@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite';
 import { describe, expect, test } from 'bun:test';
 import { defineDdl as defineMysqlDdl } from '../src/mysql';
 import {
@@ -868,5 +869,71 @@ describe('table changes read in order', () => {
     expect(swap.renamedTables).toEqual(['Invoice_new']);
     expect(swap.clearedTables).toEqual(['Invoice', 'Invoice_old']);
     expect(at().replayMigrationChanges([addCheck, swap])?.tables).toEqual({});
+  });
+});
+
+describe('an object replay forgot but the database kept', () => {
+  const invoice = (checks: Record<string, string>) =>
+    defineDdl({ namespace: 'app', tables: { Invoice: { checkConstraints: checks } } });
+  const empty = defineDdl({ namespace: 'app' });
+
+  test('is dropped by name before it is created again, so the next migration cannot collide', () => {
+    // Branch B's staged swap keeps the old column; branch A's check went with it.
+    const stagedSwap = [
+      'ALTER TABLE "Invoice" RENAME COLUMN "amount" TO "old_amount";',
+      'ALTER TABLE "Invoice" ADD COLUMN "amount" BIGINT;',
+      'UPDATE "Invoice" SET "amount" = "old_amount"::bigint;',
+    ].join('\n');
+    const merged = invoice({ positive: '"amount" > 0' });
+    const replayed = empty.replayMigrationChanges([
+      merged.migrationChangeSince(null),
+      empty.migrationChangeSince(null, stagedSwap),
+    ]);
+    const { after } = merged.migrationSqlParts(replayed);
+    expect(after.indexOf('DROP CONSTRAINT IF EXISTS "ixddl_app_Invoice$positive"')).toBeLessThan(
+      after.indexOf('ADD CONSTRAINT "ixddl_app_Invoice$positive"'),
+    );
+  });
+
+  test('covers a word the column check cannot tell from a column, such as a date part', () => {
+    const issued = invoice({ recent: 'EXTRACT(YEAR FROM "issuedAt") >= 2000' });
+    const replayed = empty.replayMigrationChanges([
+      issued.migrationChangeSince(null),
+      empty.migrationChangeSince(null, 'ALTER TABLE "Invoice" DROP COLUMN "year";'),
+    ]);
+    expect(issued.migrationSqlParts(replayed).after).toMatch(
+      /DROP CONSTRAINT IF EXISTS "ixddl_app_Invoice\$recent";\s*ALTER TABLE "public"\."Invoice" ADD CONSTRAINT "ixddl_app_Invoice\$recent"/,
+    );
+  });
+});
+
+describe('a SQLite column renamed away', () => {
+  test('has its indexes rebuilt on the new column, as a real database shows', () => {
+    const user = defineSqliteDdl({
+      namespace: 'app',
+      tables: {
+        User: { expressionIndexes: { emailLower: { expression: 'lower("email")', unique: true } } },
+      },
+    });
+    const stagedSwap = [
+      'ALTER TABLE "User" RENAME COLUMN "email" TO "old_email";',
+      'ALTER TABLE "User" ADD COLUMN "email" TEXT;',
+      'UPDATE "User" SET "email" = "old_email";',
+    ].join('\n');
+    const change = user.migrationChangeSince(user.definition, stagedSwap);
+    expect(change.droppedColumns).toEqual({ User: ['email'] });
+    expect(change.objects.map(({ path }) => path.join('.'))).toEqual([
+      'User.expressionIndexes.emailLower',
+    ]);
+
+    const sqlite = new Database(':memory:');
+    sqlite.exec('CREATE TABLE "User" ("id" TEXT, "email" TEXT);');
+    sqlite.exec(user.composeMigrationSql(null, ''));
+    sqlite.exec(user.composeMigrationSql(user.definition, stagedSwap));
+    sqlite.exec(`INSERT INTO "User" ("id", "email") VALUES ('1', 'test@test.com')`);
+    expect(() =>
+      sqlite.exec(`INSERT INTO "User" ("id", "email") VALUES ('2', 'TEST@test.com')`),
+    ).toThrow(/UNIQUE/);
+    sqlite.close();
   });
 });
