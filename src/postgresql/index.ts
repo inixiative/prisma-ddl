@@ -77,7 +77,7 @@ const postgresMigrationChanges: MigrationChangeDialect<PostgresDdlDefinition> = 
   // `DROP CONSTRAINT` takes a check or an exclusion of the name; `DROP INDEX` only an index.
   dropFamilyOf: (field) => (field === 'expressionIndexes' ? 'index' : 'constraint'),
   tableKeyOf: (table) => table,
-  droppedTablesOf: (sql) => extractDroppedTables(sql, 'postgresql'),
+  droppedTablesOf: (sql, schema) => extractDroppedTables(sql, 'postgresql', schema),
   recreatesDroppedTables: false,
 };
 

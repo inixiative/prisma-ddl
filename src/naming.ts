@@ -24,6 +24,11 @@ export const assertIdentifier = (label: string, value: string): string => {
   return value;
 };
 
+export const assertOptionalBoolean = (label: string, value: unknown): boolean | undefined => {
+  if (value === undefined || typeof value === 'boolean') return value;
+  throw new DdlError('invalidDefinition', `Invalid ${label}: must be a boolean`);
+};
+
 export const assertSimpleSqlName = (label: string, value: string): string => {
   if (typeof value !== 'string' || !SAFE_SQL_IDENTIFIER.test(value)) {
     throw new DdlError(

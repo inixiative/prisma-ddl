@@ -3,6 +3,7 @@ import {
   assertIdentifier,
   assertNamespace,
   assertNoUnknownKeys,
+  assertOptionalBoolean,
   assertSimpleSqlName,
   assertSqlExpression,
   assertUniqueObjectNames,
@@ -72,7 +73,9 @@ export const normalizeSqliteInput = (input: SqliteDdlDefinition): NormalizedSqli
         `tables.${table}.expressionIndexes.${key}.expression`,
         idx.expression,
       );
-      const unique = idx.unique ?? false;
+      const unique =
+        assertOptionalBoolean(`tables.${table}.expressionIndexes.${key}.unique`, idx.unique) ??
+        false;
       const where =
         idx.where !== undefined
           ? assertSqlExpression(`tables.${table}.expressionIndexes.${key}.where`, idx.where)

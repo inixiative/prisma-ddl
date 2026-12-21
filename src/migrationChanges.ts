@@ -63,8 +63,8 @@ export type MigrationChangeDialect<Definition extends DefinitionShape> = {
   readonly dropFamilyOf?: (field: string) => string;
   /** A table name as the database compares it. */
   readonly tableKeyOf: (table: string) => string;
-  /** The tables a Prisma migration's SQL drops. */
-  readonly droppedTablesOf: (prismaMigrationSql: string) => ReadonlySet<string>;
+  /** The tables in `schema` a Prisma migration's SQL drops. */
+  readonly droppedTablesOf: (prismaMigrationSql: string, schema?: string) => ReadonlySet<string>;
   /** Whether `composeMigrationSql` creates the declared objects of a dropped table again (SQLite rebuilds). */
   readonly recreatesDroppedTables: boolean;
 };
@@ -214,8 +214,15 @@ export const migrationChangeSince = <Definition extends DefinitionShape>(
 const isStringList = (value: unknown): boolean =>
   Array.isArray(value) && value.every((item) => typeof item === 'string');
 
+const CHANGE_KEYS = new Set(['namespace', 'schema', 'extensions', 'droppedTables', 'objects']);
+const CHANGE_OBJECT_KEYS = new Set(['path', 'declaration']);
+
+const hasOnlyKeys = (value: object, keys: ReadonlySet<string>): boolean =>
+  Object.keys(value).every((key) => keys.has(key));
+
 const isChangeObject = (value: unknown, fields: ReadonlySet<string>): boolean => {
-  if (typeof value !== 'object' || value === null) return false;
+  if (typeof value !== 'object' || value === null || !hasOnlyKeys(value, CHANGE_OBJECT_KEYS))
+    return false;
   const { path, declaration } = value as { path?: unknown; declaration?: unknown };
   if (!isStringList(path) || (path as string[]).length !== 3) return false;
   return fields.has((path as string[])[1] ?? '') && declaration !== undefined;
@@ -234,6 +241,7 @@ const assertMigrationChange = (
   const valid =
     typeof change === 'object' &&
     change !== null &&
+    hasOnlyKeys(change, CHANGE_KEYS) &&
     typeof namespace === 'string' &&
     (schema === undefined || typeof schema === 'string') &&
     (extensions === undefined || isStringList(extensions)) &&
@@ -265,17 +273,25 @@ export const makeMigrationChangeMethods = <
   ): DdlMigrationChange => {
     previousSpecOf(previous, spec, normalize);
     const droppedTables =
-      prismaMigrationSql === undefined ? undefined : dialect.droppedTablesOf(prismaMigrationSql);
+      prismaMigrationSql === undefined
+        ? undefined
+        : dialect.droppedTablesOf(prismaMigrationSql, spec.schema);
     return migrationChangeSince(previous, definition, dialect, droppedTables);
   },
   replayMigrationChanges: (changes: readonly DdlMigrationChange[]): Definition | null => {
     changes.forEach((change, index) => {
-      const { namespace, schema } = assertMigrationChange(change, index, dialect.fields);
-      previousSpecOf(
-        { namespace, ...(schema === undefined ? {} : { schema }) } as unknown as Definition,
-        spec,
-        normalize,
-      );
+      const { namespace, schema, objects } = assertMigrationChange(change, index, dialect.fields);
+      const scope = { namespace, ...(schema === undefined ? {} : { schema }) };
+      previousSpecOf(scope as unknown as Definition, spec, normalize);
+      // Each saved declaration on its own, so one a later change overwrites is checked too.
+      for (const { path, declaration } of objects) {
+        if (declaration === null) continue;
+        const [table, field, name] = path;
+        normalize({
+          ...scope,
+          tables: { [table]: { [field]: { [name]: declaration } } },
+        } as unknown as Definition);
+      }
     });
     const replayed = replayMigrationChanges(changes, definition, dialect);
     if (replayed) normalize(replayed);

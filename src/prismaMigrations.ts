@@ -152,16 +152,37 @@ export const analyzePrismaMigrationSql = (
   return { createdTables, alteredTables, indexes };
 };
 
-/** Tables a PostgreSQL or MySQL Prisma migration drops (`DROP TABLE`), as the database names them. */
+const DROP_TABLE_HEAD_RE = /^DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?/i;
+const LISTED_NAME_RE = new RegExp(`${QUALIFIED_NAME}\\s*(,\\s*)?`, 'y');
+
+/**
+ * Tables in `schema` a PostgreSQL or MySQL Prisma migration drops (`DROP TABLE`, one name or a
+ * list), as the database names them. An unqualified name is in `schema`; a drop in another schema
+ * is not counted.
+ */
 export const extractDroppedTables = (
   sql: string,
   dialect: 'postgresql' | 'mysql',
+  schema: string | undefined,
 ): ReadonlySet<string> => {
   const unquote = dialect === 'postgresql' ? unquotePostgresIdentifier : unquoteIdentifier;
+  const spans = splitSqlStatements(sql, dialect === 'mysql' ? { dialect: 'mysql' } : {});
   const dropped = new Set<string>();
-  for (const span of splitSqlStatements(sql)) {
-    const match = DROP_TABLE_RE.exec(sql.slice(span.codeStart, span.end).trim());
-    if (match?.[2]) dropped.add(unquote(match[2]));
+  for (const span of spans) {
+    const statement = sql.slice(span.codeStart, span.end).trim();
+    const head = DROP_TABLE_HEAD_RE.exec(statement);
+    if (!head) continue;
+    LISTED_NAME_RE.lastIndex = head[0].length;
+    for (
+      let name = LISTED_NAME_RE.exec(statement);
+      name?.[2];
+      name = LISTED_NAME_RE.exec(statement)
+    ) {
+      const qualifier = name[1] === undefined ? undefined : unquote(name[1]);
+      if (qualifier === undefined || schema === undefined || qualifier === schema)
+        dropped.add(unquote(name[2]));
+      if (!name[3]) break;
+    }
   }
   return dropped;
 };

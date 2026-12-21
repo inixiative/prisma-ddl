@@ -16,13 +16,18 @@ const assertPlainData = (value: unknown, label: string): void => {
       'invalidDefinition',
       `${label} must be a plain object, not a class instance`,
     );
+  const hidden = Object.getOwnPropertyNames(value).find(
+    (key) => !Object.prototype.propertyIsEnumerable.call(value, key),
+  );
+  if (hidden !== undefined)
+    throw new DdlError('invalidDefinition', `${label}.${hidden} must be an enumerable property`);
   for (const [key, item] of Object.entries(value)) assertPlainData(item, `${label}.${key}`);
 };
 
 /**
  * The handle's own copy of its definition, which its SQL and its saved changes both come from. The
- * definition is plain data saved as JSON: a class instance is refused rather than losing what its
- * prototype holds, and a value that cannot be copied is reported by the normalizer, by path.
+ * definition is plain data saved as JSON: a class instance or a non-enumerable property is refused
+ * rather than lost in the copy, and a value that cannot be copied is reported by the normalizer.
  */
 export const copyPlainDefinition = <Definition>(
   input: Definition,

@@ -76,11 +76,17 @@ export const unquoteIdentifier = (raw: string): string => {
 /**
  * Split a SQL script into top-level statement spans, respecting single/double/backtick quotes,
  * PostgreSQL `E'...'` and dollar-quoted strings, and line and block comments (nested unless told otherwise).
+ * With `dialect: 'mysql'`, strings take backslash escapes, `#` starts a comment, comments never
+ * nest, and neither `E'...'` nor dollar quoting exists.
  */
 export const splitSqlStatements = (
   sql: string,
-  { nestedComments = true }: { readonly nestedComments?: boolean } = {},
+  {
+    nestedComments = true,
+    dialect,
+  }: { readonly nestedComments?: boolean; readonly dialect?: 'mysql' } = {},
 ): SqlStatementSpan[] => {
+  const mysql = dialect === 'mysql';
   const spans: SqlStatementSpan[] = [];
   let start = 0;
   let i = 0;
@@ -96,12 +102,12 @@ export const splitSqlStatements = (
     const ch = sql[i] ?? '';
     const next = sql[i + 1];
 
-    if (ch === '-' && next === '-') {
+    if ((ch === '-' && next === '-') || (mysql && ch === '#')) {
       i = skipLineComment(sql, i);
       continue;
     }
     if (ch === '/' && next === '*') {
-      i = skipBlockComment(sql, i, nestedComments);
+      i = skipBlockComment(sql, i, nestedComments && !mysql);
       continue;
     }
     if (ch === ';') {
@@ -114,11 +120,12 @@ export const splitSqlStatements = (
       continue;
     }
     codeStart ??= i;
-    if ((ch === 'E' || ch === 'e') && next === "'" && !/[A-Za-z0-9_$]/.test(sql[i - 1] ?? '')) {
+    const wordBefore = /[A-Za-z0-9_$]/.test(sql[i - 1] ?? '');
+    if (!mysql && (ch === 'E' || ch === 'e') && next === "'" && !wordBefore) {
       i = skipDelimited(sql, i + 1, "'", true);
     } else if (ch === "'" || ch === '"' || ch === '`') {
-      i = skipDelimited(sql, i, ch, false);
-    } else if (ch === '$' && !/[A-Za-z0-9_$]/.test(sql[i - 1] ?? '')) {
+      i = skipDelimited(sql, i, ch, mysql && ch !== '`');
+    } else if (!mysql && ch === '$' && !wordBefore) {
       i = skipDollarQuoted(sql, i) ?? i + 1;
     } else {
       i++;

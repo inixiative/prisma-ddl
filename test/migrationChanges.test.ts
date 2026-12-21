@@ -287,6 +287,44 @@ describe('what a change is recorded from', () => {
       );
   });
 
+  test('a non-enumerable property is refused rather than lost', () => {
+    const table = Object.defineProperty({}, 'expressionIndexes', {
+      get: () => ({ a: { expression: 'lower("x")', unique: true } }),
+    });
+    for (const define of [defineDdl, defineMysqlDdl, defineSqliteDdl])
+      expect(() => define({ namespace: 'app', tables: { User: table } } as never)).toThrow(
+        /tables\.User\.expressionIndexes must be an enumerable property/,
+      );
+  });
+
+  test('unique must be a boolean, when defined and in a saved change', () => {
+    const index = (unique: unknown) => ({
+      namespace: 'app',
+      tables: { User: { expressionIndexes: { a: { expression: 'lower("x")', unique } } } },
+    });
+    for (const define of [defineDdl, defineMysqlDdl, defineSqliteDdl]) {
+      expect(() => define(index('false') as never)).toThrow(/unique: must be a boolean/);
+      expect(() => define(index(() => true) as never)).toThrow(/unique: must be a boolean/);
+    }
+    const ddl = defineDdl({ namespace: 'app' });
+    const saved = (unique: unknown) => ({
+      namespace: 'app',
+      objects: [
+        {
+          path: ['User', 'expressionIndexes', 'a'],
+          declaration: { expression: 'lower("x")', unique },
+        },
+      ],
+    });
+    const dropped = {
+      namespace: 'app',
+      objects: [{ path: ['User', 'expressionIndexes', 'a'], declaration: null }],
+    };
+    expect(() => ddl.replayMigrationChanges([saved('false'), dropped] as never)).toThrow(
+      /must be a boolean/,
+    );
+  });
+
   test('a value that cannot be copied is reported by path, as before', () => {
     const withFunction = { namespace: 'app', tables: { T: { checkConstraints: { a: () => 1 } } } };
     for (const define of [defineDdl, defineMysqlDdl, defineSqliteDdl])
@@ -355,8 +393,55 @@ describe('a table Prisma dropped', () => {
       defineMysqlDdl({ namespace: 'test', tables: { T: { checkConstraints: checks(...names) } } });
     const empty = defineMysqlDdl({ namespace: 'test' });
     const addMysqlCheck = mysql(['positive']).migrationChangeSince(null);
-    const dropMysqlTable = empty.migrationChangeSince(null, 'DROP TABLE `t`;');
+    const dropMysqlTable = empty.migrationChangeSince(null, 'DROP TABLE `T`;');
     expect(empty.replayMigrationChanges([addMysqlCheck, dropMysqlTable])?.tables).toEqual({});
+  });
+
+  test('in another schema leaves this schema’s objects alone', () => {
+    const inApp = defineDdl({
+      namespace: 'test',
+      schema: 'app',
+      tables: { User: { checkConstraints: checks('a') } },
+    });
+    const first = inApp.migrationChangeSince(null);
+    const previous = inApp.replayMigrationChanges([first]);
+    expect(inApp.migrationChangeSince(previous, 'DROP TABLE "public"."User";')).not.toHaveProperty(
+      'droppedTables',
+    );
+    const ownDrop = inApp.migrationChangeSince(previous, 'DROP TABLE "app"."User";');
+    expect(ownDrop.droppedTables).toEqual(['User']);
+    expect(
+      defineDdl({ namespace: 'test', schema: 'app' }).migrationChangeSince(
+        previous,
+        'DROP TABLE "User";',
+      ).droppedTables,
+    ).toEqual(['User']);
+  });
+
+  test('is read from MySQL SQL with escapes, lists and other tables’ case', () => {
+    const empty = defineMysqlDdl({ namespace: 'test' });
+    const drops = (sql: string) => empty.migrationChangeSince(null, sql).droppedTables;
+    expect(
+      drops("ALTER TABLE `U` ADD COLUMN `n` VARCHAR(20) DEFAULT 'O\\'Reilly';\nDROP TABLE `T`;"),
+    ).toEqual(['T']);
+    expect(drops('# a comment\nDROP TABLE `A`, `B` ;')).toEqual(['A', 'B']);
+    expect(drops('DROP TABLE `t`;')).toEqual(['t']);
+    const withT = defineMysqlDdl({
+      namespace: 'test',
+      tables: { T: { checkConstraints: checks('a') } },
+    });
+    const replayed = withT.replayMigrationChanges([
+      withT.migrationChangeSince(null),
+      empty.migrationChangeSince(null, 'DROP TABLE `t`;'),
+    ]);
+    expect(replayed?.tables).toEqual(withT.definition.tables);
+  });
+
+  test('lists every table of a PostgreSQL drop list', () => {
+    expect(
+      define({}).migrationChangeSince(null, 'DROP TABLE "A" , "public"."B", "other"."C";')
+        .droppedTables,
+    ).toEqual(['A', 'B']);
   });
 
   test('only matches its own name on PostgreSQL, where case counts', () => {
@@ -379,6 +464,7 @@ describe('a saved file that is not a change', () => {
     { namespace: 'test', objects: [{ path: 'T', declaration: null }] },
     { namespace: 'test', objects: [{ path: ['T', 'checkConstraint', 'a'], declaration: null }] },
     { namespace: 'test', droppedTables: 'T', objects: [] },
+    { namespace: 'test', rebuiltTables: ['T'], objects: [] },
   ];
   test.each(corrupt.map((change) => [change]))('is refused by name: %j', (change) => {
     expect(() => ddl.replayMigrationChanges([change as never])).toThrow(

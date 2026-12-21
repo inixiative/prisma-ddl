@@ -4,6 +4,7 @@ import {
   assertIdentifier,
   assertNamespace,
   assertNoUnknownKeys,
+  assertOptionalBoolean,
   assertSimpleSqlName,
   assertSqlExpression,
   assertUniqueObjectNames,
@@ -95,7 +96,9 @@ export const normalizeMysqlInput = (input: MysqlDdlDefinition): NormalizedMysqlS
         `tables.${table}.expressionIndexes.${key}.expression`,
         idx.expression,
       );
-      const unique = idx.unique ?? false;
+      const unique =
+        assertOptionalBoolean(`tables.${table}.expressionIndexes.${key}.unique`, idx.unique) ??
+        false;
       const digest = specDigest(['mysql', 'expressionIndex', table, key, unique, expression]);
       const marker = formatMarker(namespace, 'expressionIndex', key, digest);
       if (Buffer.byteLength(marker, 'utf8') > MYSQL_MAX_INDEX_COMMENT_BYTES) {

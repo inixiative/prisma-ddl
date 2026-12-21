@@ -5,6 +5,7 @@ import {
   assertNamespace,
   assertNoUnknownKeys,
   assertOperatorClass,
+  assertOptionalBoolean,
   assertSimpleSqlName,
   assertSqlExpression,
   assertUniqueObjectNames,
@@ -100,7 +101,8 @@ const normalizePostgresExpressionIndex = (
       `tables.${table}.expressionIndexes.${key}: unsupported method '${String(method)}'`,
     );
   }
-  const unique = idx.unique ?? false;
+  const unique =
+    assertOptionalBoolean(`tables.${table}.expressionIndexes.${key}.unique`, idx.unique) ?? false;
   if (unique && method !== 'btree') {
     throw new DdlError(
       'invalidDefinition',

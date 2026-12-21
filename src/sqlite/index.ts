@@ -61,7 +61,7 @@ const sqliteMigrationChanges: MigrationChangeDialect<SqliteDdlDefinition> = {
     managedObjectName(namespace, table, key, SQLITE_MAX_IDENTIFIER_BYTES),
   claimsOf: sqliteNameClaimsOf,
   tableKeyOf: asciiLower,
-  droppedTablesOf: extractRebuiltSqliteTables,
+  droppedTablesOf: (sql) => extractRebuiltSqliteTables(sql),
   recreatesDroppedTables: true,
 };
 
