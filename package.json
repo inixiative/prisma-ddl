@@ -9,6 +9,8 @@
   "files": [
     "dist",
     "README.md",
+    "docs/REFERENCE.md",
+    "docs/VERBS.md",
     "LICENSE"
   ],
   "scripts": {
