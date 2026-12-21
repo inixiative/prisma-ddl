@@ -1,7 +1,18 @@
-import { spliceDdlIntoSql } from '../prismaMigrations';
+import { declarationUsesColumn } from '../declarationUsesColumn';
+import { copyPlainDefinition } from '../definitionCopy';
+import { DdlError } from '../errors';
+import { type MigrationChangeDialect, makeMigrationChangeMethods } from '../migrationChanges';
+import { managedObjectName } from '../naming';
+import { extractTableChanges, spliceDdlIntoSql } from '../prismaMigrations';
 import { makeVerifyOrThrow, previousSpecOf, renderSpecDelta } from '../reconcile';
 import type { MigrationSqlParts } from '../types';
-import { type NormalizedMysqlSpec, normalizeMysqlInput } from './normalize';
+import {
+  MYSQL_MAX_IDENTIFIER_BYTES,
+  MYSQL_TABLE_KEYS,
+  mysqlNameClaimsOf,
+  type NormalizedMysqlSpec,
+  normalizeMysqlInput,
+} from './normalize';
 import {
   renderMysqlCheckAddSql,
   renderMysqlCheckDropSql,
@@ -13,6 +24,11 @@ import type { MysqlDdlDefinition, MysqlDdlHandle } from './types';
 import { verifyMysqlDdl } from './verify';
 
 export { DdlError, type DdlErrorCode } from '../errors';
+export type {
+  DdlMigrationChange,
+  DdlMigrationChangeObject,
+  DdlMigrationChangePath,
+} from '../migrationChanges';
 export type {
   DdlDiagnostic,
   DdlDiagnosticCode,
@@ -56,9 +72,36 @@ const renderMysqlDelta = (
   };
 };
 
+const mysqlMigrationChanges: MigrationChangeDialect<MysqlDdlDefinition> = {
+  define: (definition) => defineDdl(definition),
+  fields: MYSQL_TABLE_KEYS,
+  objectNameOf: (namespace, table, key) =>
+    managedObjectName(namespace, table, key, MYSQL_MAX_IDENTIFIER_BYTES),
+  claimsOf: mysqlNameClaimsOf,
+  // A dropped or renamed table is matched as the database names it: MySQL on Unix keeps table
+  // names' case, and Prisma writes each table as its schema spells it. Index names in a table
+  // still fold, as the definition's uniqueness check folds them.
+  tableKeyOf: (table) => table,
+  tableChangesOf: (sql, schema) => extractTableChanges(sql, 'mysql', schema),
+  // MySQL drops a check that uses only a dropped column and refuses one that uses others, and
+  // refuses to drop a column a functional index uses. It has no IF EXISTS to make a rebuild safe
+  // after a merge, so composeMigrationSql refuses a migration that would lose a declared check.
+  recreatesAfterPrismaDrops: false,
+  // MySQL refuses to drop a column a functional index uses, so only a check is ever lost with one.
+  usesColumn: (field, declaration, column) =>
+    field === 'checkConstraints' && declarationUsesColumn(declaration, column, 'mysql'),
+};
+
 /** Declare MySQL 8 DDL objects managed alongside Prisma (`checkConstraints`, `expressionIndexes`). */
 export const defineDdl = (input: MysqlDdlDefinition): MysqlDdlHandle => {
-  const spec = normalizeMysqlInput(input);
+  const definition = copyPlainDefinition(input, normalizeMysqlInput);
+  const spec = normalizeMysqlInput(definition);
+  const migrationChanges = makeMigrationChangeMethods(
+    definition,
+    spec,
+    normalizeMysqlInput,
+    mysqlMigrationChanges,
+  );
   const verify = (connection: Parameters<MysqlDdlHandle['verify']>[0]) =>
     verifyMysqlDdl(connection, spec);
 
@@ -75,6 +118,37 @@ export const defineDdl = (input: MysqlDdlDefinition): MysqlDdlHandle => {
     previous: MysqlDdlDefinition | null,
     prismaMigrationSql = '',
   ): string => {
+    const { dropped, droppedColumns } = extractTableChanges(
+      prismaMigrationSql,
+      'mysql',
+      spec.schema,
+    );
+    for (const object of [...spec.checks, ...spec.expressionIndexes]) {
+      if (!dropped.has(object.table)) continue;
+      throw new DdlError(
+        'invalidDefinition',
+        `MySQL drops '${object.table}.${object.key}' with its table; remove it in this migration's definition and add it again in the next`,
+      );
+    }
+    // A check that uses only the column goes with it; a functional index stops the drop.
+    const declared = [
+      ...spec.checks.map((object) => ({ object, field: 'checkConstraints' as const })),
+      ...spec.expressionIndexes.map((object) => ({ object, field: 'expressionIndexes' as const })),
+    ];
+    for (const { object, field } of declared) {
+      const column = [...(droppedColumns.get(object.table) ?? [])].find((name) =>
+        declarationUsesColumn(
+          definition.tables?.[object.table]?.[field]?.[object.key],
+          name,
+          'mysql',
+        ),
+      );
+      if (column !== undefined)
+        throw new DdlError(
+          'invalidDefinition',
+          `MySQL cannot keep '${object.table}.${object.key}' across dropping column '${column}'; remove it in this migration's definition and add it again in the next`,
+        );
+    }
     const parts = migrationSqlParts(previous);
     return spliceDdlIntoSql(prismaMigrationSql, parts.before, parts.after);
   };
@@ -83,12 +157,14 @@ export const defineDdl = (input: MysqlDdlDefinition): MysqlDdlHandle => {
     dialect: 'mysql',
     namespace: spec.namespace,
     schema: spec.schema,
-    definition: structuredClone(input),
+    definition: structuredClone(definition),
     sync: (connection, options) => syncMysqlDdl(connection, spec, options),
     verify,
     verifyOrThrow: makeVerifyOrThrow(verify),
     dropManaged: (connection) => dropManagedMysqlDdl(connection, spec),
     migrationSqlParts,
     composeMigrationSql,
+    migrationChangeSince: migrationChanges.migrationChangeSince,
+    replayMigrationChanges: migrationChanges.replayMigrationChanges,
   });
 };

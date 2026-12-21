@@ -56,7 +56,7 @@ describe('SQLite live integration (bun:sqlite)', () => {
     ).rejects.toThrow(/not supported by the 'sqlite' dialect/);
 
     const first = await v1.sync(conn);
-    expect(first.created).toEqual(['ixddl_app_User_email_lower']);
+    expect(first.created).toEqual(['ixddl_app_User$email_lower']);
     await v1.verifyOrThrow(conn);
 
     // Second sync is a complete no-op (even with replaceChanged: true)
@@ -105,7 +105,7 @@ describe('SQLite live integration (bun:sqlite)', () => {
       expect((error as DdlError).code).toBe('managedDrift');
     }
     const replaced = await v2.sync(conn, { replaceChanged: true });
-    expect(replaced.replaced).toEqual(['ixddl_app_User_email_lower']);
+    expect(replaced.replaced).toEqual(['ixddl_app_User$email_lower']);
     await v2.verifyOrThrow(conn);
 
     // Interior whitespace inside string literals is preserved even after a trailing backslash literal
@@ -164,18 +164,18 @@ describe('SQLite live integration (bun:sqlite)', () => {
     const renamed = withKey('emaillower');
     expect(await codes(renamed)).toEqual(['catalogDrift']);
     expect((await renamed.sync(conn, { replaceChanged: true, prune: true })).replaced).toEqual([
-      'ixddl_app_User_emaillower',
+      'ixddl_app_User$emaillower',
     ]);
     await renamed.verifyOrThrow(conn);
 
-    sqlite.exec(`CREATE INDEX "IXDDL_app_User_TAKEN" ON "Other" ("id")`);
+    sqlite.exec(`CREATE INDEX "IXDDL_app_User$TAKEN" ON "Other" ("id")`);
     const taken = withKey('taken');
     expect(await codes(taken)).toEqual(['unmanagedConflict', 'orphan']);
     await expect(taken.sync(conn)).rejects.toMatchObject({ code: 'unmanagedConflict' });
     sqlite.close();
   });
 
-  test('an index moved to another table settles with prune, and says so without it', async () => {
+  test('an index moved to another table gets its own name, and the old one waits for prune', async () => {
     const sqlite = new Database(':memory:');
     sqlite.exec(`CREATE TABLE "A" ("id" TEXT, "c" TEXT); CREATE TABLE "A_b" ("id" TEXT, "c" TEXT)`);
     const conn = createSqliteConnection(sqlite);
@@ -189,9 +189,9 @@ describe('SQLite live integration (bun:sqlite)', () => {
       'missing',
       'orphan',
     ]);
-    await expect(after.sync(conn)).rejects.toMatchObject({ code: 'managedDrift' });
-    const synced = await after.sync(conn, { prune: true });
-    expect([synced.pruned, synced.created]).toEqual([['ixddl_app_A_b_c'], ['ixddl_app_A_b_c']]);
+    expect((await after.sync(conn)).created).toEqual(['ixddl_app_A$b_c']);
+    expect((await after.verify(conn)).diagnostics.map((d) => d.code)).toEqual(['orphan']);
+    expect((await after.sync(conn, { prune: true })).pruned).toEqual(['ixddl_app_A_b$c']);
     await after.verifyOrThrow(conn);
     sqlite.close();
   });
@@ -224,10 +224,10 @@ describe('SQLite live integration (bun:sqlite)', () => {
       namespace: 'app',
       tables: { User: { expressionIndexes: { k: { expression: 'lower("email")' } } } },
     });
-    sqlite.exec(`CREATE INDEX "ixddl_app_User_k" ON "User" ("email")`);
+    sqlite.exec(`CREATE INDEX "ixddl_app_User$k" ON "User" ("email")`);
     expect((await ddl.verify(conn)).diagnostics.map((d) => d.code)).toEqual(['plainColumnIndex']);
     await expect(ddl.sync(conn)).rejects.toMatchObject({ code: 'managedDrift' });
-    expect((await ddl.sync(conn, { replaceChanged: true })).replaced).toEqual(['ixddl_app_User_k']);
+    expect((await ddl.sync(conn, { replaceChanged: true })).replaced).toEqual(['ixddl_app_User$k']);
     await ddl.verifyOrThrow(conn);
     sqlite.close();
   });
@@ -250,7 +250,7 @@ describe('SQLite live integration (bun:sqlite)', () => {
 
     await expect(bad.sync(conn)).rejects.toThrow(/plain-column index/);
     const remaining = await conn.query<{ name: string }>(
-      `SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'ixddl_app_User_plain_col'`,
+      `SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'ixddl_app_User$plain_col'`,
     );
     expect(remaining).toEqual([]);
     sqlite.close();

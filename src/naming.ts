@@ -24,6 +24,11 @@ export const assertIdentifier = (label: string, value: string): string => {
   return value;
 };
 
+export const assertOptionalBoolean = (label: string, value: unknown): boolean | undefined => {
+  if (value === undefined || typeof value === 'boolean') return value;
+  throw new DdlError('invalidDefinition', `Invalid ${label}: must be a boolean`);
+};
+
 export const assertSimpleSqlName = (label: string, value: string): string => {
   if (typeof value !== 'string' || !SAFE_SQL_IDENTIFIER.test(value)) {
     throw new DdlError(
@@ -106,7 +111,14 @@ export const dollarQuoteTag = (body: string): string => {
 export const managedPrefix = (namespace: string): string => `ixddl_${namespace}_`;
 
 /**
- * Deterministic bounded database object name (`ixddl_<namespace>_<Table>_<key>`).
+ * Separates the table from the key in a generated name. Sanitized parts hold only `[A-Za-z0-9_]`,
+ * so it never occurs inside one, and `A_B.c` and `A.B_c` get different names. PostgreSQL, MySQL
+ * and SQLite accept it in a quoted name (NUL, the ecosystem's key separator, they refuse).
+ */
+export const MANAGED_NAME_SEPARATOR = '$';
+
+/**
+ * Deterministic bounded database object name (`ixddl_<namespace>_<Table>$<key>`).
  * Appends an 8-hex SHA-256 suffix whenever byte length exceeds `maxBytes` or sanitization
  * altered characters (preventing `Audit-Log` vs `Audit_Log` collisions).
  */
@@ -119,7 +131,7 @@ export const managedObjectName = (
   const sanitizedTable = table.replace(/[^A-Za-z0-9_]/g, '_');
   const sanitizedKey = key.replace(/[^A-Za-z0-9_]/g, '_');
   const sanitizedChanged = sanitizedTable !== table || sanitizedKey !== key;
-  const base = `${managedPrefix(namespace)}${sanitizedTable}_${sanitizedKey}`;
+  const base = `${managedPrefix(namespace)}${sanitizedTable}${MANAGED_NAME_SEPARATOR}${sanitizedKey}`;
 
   if (!sanitizedChanged && Buffer.byteLength(base, 'utf8') <= maxBytes) {
     return base;

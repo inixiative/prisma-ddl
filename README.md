@@ -86,22 +86,29 @@ Re-running `prisma db push` keeps every managed object, and `prisma migrate diff
 ### Launched apps: `migrate`
 
 ```ts
-// Baseline (first migration): Prisma's full diff plus every managed object.
-//   prisma migrate diff --from-empty --to-schema ./schema.prisma --script > prisma.sql
-const baselineSql = ddl.composeMigrationSql(null, prismaMigrationSql);
-writeFileSync('prisma/ddl.definition.json', JSON.stringify(ddl.definition, null, 2));
+// The existing migration folders, oldest first (Prisma's order), not counting the one being written.
+// Each keeps the change it made in ddl.change.json.
+const saved = existingMigrationNames.map((name) =>
+  JSON.parse(readFileSync(`prisma/migrations/${name}/ddl.change.json`, 'utf8')),
+);
 
-// Every later migration: the definition saved by the previous one, and the SQL Prisma generated.
-const previous = JSON.parse(readFileSync('prisma/ddl.definition.json', 'utf8'));
-const migrationSql = ddl.composeMigrationSql(previous, prismaMigrationSql);
-writeFileSync('prisma/ddl.definition.json', JSON.stringify(ddl.definition, null, 2));
+// What the migrations so far produce together (null before the first one).
+const previous = ddl.replayMigrationChanges(saved);
 
-// Write the result to prisma/migrations/<name>/migration.sql, then:
-//   prisma migrate deploy
+// Prisma's SQL for the new migration, with the managed DDL that changed spliced in.
+//   prisma migrate dev --create-only  (or prisma migrate diff --script for a baseline)
+const folder = `prisma/migrations/${newMigrationName}`;
+writeFileSync(`${folder}/migration.sql`, ddl.composeMigrationSql(previous, prismaMigrationSql));
+writeFileSync(
+  `${folder}/ddl.change.json`,
+  JSON.stringify(ddl.migrationChangeSince(previous, prismaMigrationSql), null, 2),
+);
+
+// then: prisma migrate deploy
 await ddl.verifyOrThrow(conn);
 ```
 
-`composeMigrationSql` puts extensions and drops of removed or changed objects **before** Prisma's SQL, and creates **after** it. It works out what changed from `ddl.definition`, the definition as plain JSON. Commit the saved file with the migration: without it, the next migration cannot know what to drop. `previous` must describe what the migrations produce together, so if you delete an unapplied migration, restore the file it was saved with. `migrationSqlParts(previous)` is empty on both sides when a change needs no migration.
+`composeMigrationSql` puts extensions and drops of removed or changed objects **before** Prisma's SQL, and creates **after** it. It works out what changed from `previous`, which must describe what the migrations produce together. Every migration folder needs its `ddl.change.json`; leave the new folder out of `saved`, or its own change is replayed and nothing is written. Saving each migration's own change, rather than the whole definition, keeps `previous` right when two branches that each added a migration merge, and when an unapplied migration is deleted: its change goes with its folder. Commit `ddl.change.json` with the migration. `migrationSqlParts(previous)` is empty on both sides when a change needs no migration.
 
 ## Dialect support at a glance
 
@@ -140,7 +147,7 @@ await engineGlobals.withAsync({ 'prismaDdl.stagedCheckValidation': false }, () =
 
 ### A.0 The definition
 
-Each dialect's `defineDdl(definition)` validates the definition immediately (bad input throws `DdlError` at definition time) and returns a frozen **handle** whose methods are listed in [Appendix B](#appendix-b-operations).
+Each dialect's `defineDdl(definition)` validates the definition immediately (bad input throws `DdlError` at definition time) and returns a frozen **handle** whose methods are listed in [Appendix B](#appendix-b-operations). The definition is plain data: objects must be plain (a class instance throws `invalidDefinition`, so nothing its prototype holds is lost), and the handle keeps its own copy, so editing the object afterwards changes nothing.
 
 | Key | Type | Default | PostgreSQL | MySQL | SQLite | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -268,14 +275,14 @@ Invoice: {
 
 ```sql
 -- PostgreSQL sync(), staged (marker blocks abridged; see Appendix C)
-ALTER TABLE "public"."Wallet" ADD CONSTRAINT "ixddl_app_Wallet_nonnegativeBalance" CHECK ("balance" >= 0) NOT VALID;
+ALTER TABLE "public"."Wallet" ADD CONSTRAINT "ixddl_app_Wallet$nonnegativeBalance" CHECK ("balance" >= 0) NOT VALID;
 DO $ixddl$ … COMMENT ON CONSTRAINT … IS 'prisma-ddl:v1:app:check:nonnegativeBalance:<specDigest>:<md5>' … $ixddl$;
-ALTER TABLE "public"."Wallet" VALIDATE CONSTRAINT "ixddl_app_Wallet_nonnegativeBalance";
+ALTER TABLE "public"."Wallet" VALIDATE CONSTRAINT "ixddl_app_Wallet$nonnegativeBalance";
 DO $ixddl$ … $ixddl$;  -- re-stamp: the catalog definition no longer says NOT VALID
 
 -- MySQL
-ALTER TABLE `Invoice` ADD CONSTRAINT `ixddl_app_Invoice_nonnegativeAmount` CHECK (`amount` >= 0);
-ALTER TABLE `Invoice` DROP CHECK `ixddl_app_Invoice_nonnegativeAmount`;
+ALTER TABLE `Invoice` ADD CONSTRAINT `ixddl_app_Invoice$nonnegativeAmount` CHECK (`amount` >= 0);
+ALTER TABLE `Invoice` DROP CHECK `ixddl_app_Invoice$nonnegativeAmount`;
 ```
 
 ### A.3 `expressionIndexes`
@@ -354,14 +361,14 @@ Replacing an index is drop-then-create, so a `unique` index does not enforce uni
 
 ```sql
 -- PostgreSQL
-CREATE UNIQUE INDEX "ixddl_app_User_emailLower" ON "public"."User" USING btree ((lower("email"))) WHERE ("deletedAt" IS NULL);
-CREATE INDEX "ixddl_app_User_nameTrgm" ON "public"."User" USING gin ((lower("name")) gin_trgm_ops);
+CREATE UNIQUE INDEX "ixddl_app_User$emailLower" ON "public"."User" USING btree ((lower("email"))) WHERE ("deletedAt" IS NULL);
+CREATE INDEX "ixddl_app_User$nameTrgm" ON "public"."User" USING gin ((lower("name")) gin_trgm_ops);
 
 -- MySQL
-CREATE UNIQUE INDEX `ixddl_app_Invoice_emailLower` ON `Invoice` ((LOWER(`email`))) COMMENT 'prisma-ddl:v1:app:expressionIndex:emailLower:7309511830eed442';
+CREATE UNIQUE INDEX `ixddl_app_Invoice$emailLower` ON `Invoice` ((LOWER(`email`))) COMMENT 'prisma-ddl:v1:app:expressionIndex:emailLower:7309511830eed442';
 
 -- SQLite
-CREATE UNIQUE INDEX "ixddl_app_User_emailLower" ON "User" ((lower("email"))) WHERE ("deletedAt" IS NULL);
+CREATE UNIQUE INDEX "ixddl_app_User$emailLower" ON "User" ((lower("email"))) WHERE ("deletedAt" IS NULL);
 ```
 
 ### A.4 `exclusionConstraints`
@@ -401,7 +408,7 @@ Booking: {
 | `dropManaged()` | Drops every owned exclusion constraint. |
 
 ```sql
-ALTER TABLE "public"."Booking" ADD CONSTRAINT "ixddl_app_Booking_noRoomOverlap" EXCLUDE USING gist ("roomId" WITH =, tstzrange("startsAt", "endsAt") WITH &&) WHERE ("cancelledAt" IS NULL);
+ALTER TABLE "public"."Booking" ADD CONSTRAINT "ixddl_app_Booking$noRoomOverlap" EXCLUDE USING gist ("roomId" WITH =, tstzrange("startsAt", "endsAt") WITH &&) WHERE ("cancelledAt" IS NULL);
 ```
 
 ---
@@ -420,8 +427,10 @@ ALTER TABLE "public"."Booking" ADD CONSTRAINT "ixddl_app_Booking_noRoomOverlap" 
 | `migrationSqlParts(previous)` | Yes | Yes | Yes | `{ before: string; after: string }` |
 | `composeMigrationSql(previous, prismaMigrationSql?, options?)` | Yes (`options: { concurrentIndexes? }`) | Yes (no `options`) | Yes (no `options`) | `string` |
 | `prebuildConcurrentPrismaIndexes(conn, pendingMigrationSqls)` | Yes | — | — | `Promise<{ created; repaired; skipped }>` |
+| `migrationChangeSince(previous, prismaMigrationSql?)` | Yes | Yes | Yes | `DdlMigrationChange` |
+| `replayMigrationChanges(changes)` | Yes | Yes | Yes | the definition, or `null` when there are no changes |
 
-Handle properties: `dialect`, `namespace`; `schema` (PostgreSQL always, MySQL when given); `extensions` (PostgreSQL); `definition`, the input as plain JSON, to save as the next migration's `previous`.
+Handle properties: `dialect`, `namespace`; `schema` (PostgreSQL always, MySQL when given); `extensions` (PostgreSQL); `definition`, the input as plain JSON, copied when the handle was defined.
 
 ### `sync(conn, options?)`
 
@@ -446,7 +455,7 @@ Order: `ensureExtensions` (PostgreSQL), then `prune`, then checks, expression in
 
 Both compute the delta between `previous` and the current definition; `previous = null` means "everything", for a baseline.
 
-`previous` is a definition for the same dialect: `ddl.definition` from the last migration, live or parsed back from JSON. `null` means there is none. The dialect is not recorded in it, so keep one file per database. A different `namespace` or `schema` throws `invalidDefinition`.
+`previous` is a definition for the same dialect, usually `replayMigrationChanges(saved)`. `null` means there is none. The dialect is not recorded in a saved change, so keep one migrations folder per database. A different `namespace` or `schema` throws `invalidDefinition`.
 
 | Change between `previous` and now | `before` (runs before Prisma's SQL) | `after` (runs after Prisma's SQL) |
 | --- | --- | --- |
@@ -455,7 +464,7 @@ Both compute the delta between `previous` and the current definition; `previous 
 | Object added | — | Create (+ marker block on PostgreSQL) |
 | Object changed (spec digest differs) | Drop | Create |
 | Unchanged | — | — |
-| SQLite table rebuilt by Prisma (`DROP TABLE` / `ALTER TABLE … RENAME TO`) — `composeMigrationSql` only | — | Re-create that table's indexes, even if unchanged |
+| Managed objects Prisma's SQL removes: on PostgreSQL a dropped table's, and those that use a dropped column; on SQLite a rebuilt table's (`DROP TABLE` / `ALTER TABLE … RENAME TO`) — `composeMigrationSql` only (on MySQL, a declared check that uses a dropped column throws `invalidDefinition`) | Drop them (PostgreSQL) | Re-create the declared ones, even if unchanged |
 
 Drops go before Prisma's SQL so they still succeed when the same migration drops or renames the table, or when one kind replaces another under the same generated name. Within `before`, drops run indexes → exclusions → checks; within `after`, creates run checks → indexes → exclusions.
 
@@ -464,6 +473,31 @@ Drops go before Prisma's SQL so they still succeed when the same migration drops
 Migration SQL differs from `sync()` in three ways: PostgreSQL checks are added in one `ADD CONSTRAINT` (no `NOT VALID`), managed indexes are never `CONCURRENTLY`, and there is no live catalog to compare against, so a name collision surfaces as a database error when the migration runs.
 
 All three dialects are tested end to end through `prisma migrate deploy`: PostgreSQL with a baseline, removals, a concurrent prebuild and a shadow-database replay; MySQL with a baseline and a change; SQLite with a baseline and a table Prisma rebuilds.
+
+### `migrationChangeSince(previous, prismaMigrationSql?)` and `replayMigrationChanges(changes)`
+
+**What it covers.** Every change made through the definition (adding, changing and removing checks, expression indexes and exclusions), across merged branches and deleted unapplied migrations, and what Prisma's own SQL does to those objects: a dropped table, a dropped or retyped column, a SQLite rebuild. Migrations edited by hand to rename, swap or replace tables and columns are followed where the SQL makes the result clear, and are otherwise not tracked. Run `verifyOrThrow` after `prisma migrate deploy`: it fails on any managed object that is missing, drifted or orphaned, whatever caused it. Replay errs toward forgetting an object whose SQL might use a dropped column: a word it cannot tell from the column, such as `YEAR` in `EXTRACT(YEAR FROM …)` beside a dropped `year` column, makes it forget an object another branch added that the database kept, and the next migration then fails on its create with "already exists"; drop that object by hand at the top of that migration. Two branches that each add an object under the same key both write its create, as two branches adding one Prisma index do; the key conflicts in the definition when they merge, and the later branch's migration is written again from the merged history.
+
+`migrationChangeSince(previous, prismaMigrationSql?)` returns what turns `previous` into the current definition, as plain JSON to save with the migration:
+
+```json
+{
+  "namespace": "app",
+  "extensions": ["pg_trgm"],
+  "objects": [
+    { "path": ["User", "expressionIndexes", "nameTrgm"], "declaration": { "expression": "lower(\"name\")", "method": "gin", "operatorClass": "gin_trgm_ops" } },
+    { "path": ["User", "checkConstraints", "agePositive"], "declaration": null }
+  ]
+}
+```
+
+Each object is listed whole when it was added or changed, and with `"declaration": null` when it was dropped. A declaration that renders the same SQL as before, such as a default spelled out, is no change. `extensions` lists the PostgreSQL extensions added (an extension is never dropped); MySQL and SQLite changes have none. The change is read from the copy the handle took when it was defined, the same copy its SQL comes from, so editing the definition object afterwards changes neither. A `previous` from another namespace or schema throws `invalidDefinition`.
+
+Pass the Prisma SQL you gave `composeMigrationSql`. Prisma's SQL can remove managed objects without your definition changing. A dropped table takes all of them; the change lists it under `clearedTables` and replay forgets what it held. A dropped column takes the objects that use it: on PostgreSQL every check and index (Prisma changes a column's type this way, with `DROP COLUMN` and `ADD COLUMN`), on MySQL a check that uses only that column. A column renamed away counts too, since its objects go with it under the new name. The change lists it under `droppedColumns`, by the name it had before the migration (renames are followed in order), and replay forgets the objects whose SQL names it: a quoted identifier as the database compares it, or a bare word in any case; never text inside a string literal or comment, a function call (`year(`), a cast (`::date`, `AS date`) or a typed literal (`date '…'`). On MySQL only checks are forgotten, since MySQL refuses to drop a column a functional index uses. On PostgreSQL, `composeMigrationSql` drops those objects first and creates the declared ones again after Prisma's SQL (its drops are `IF EXISTS`), and the change lists them. MySQL has no `IF EXISTS` to make that safe after a merge, so its `composeMigrationSql` throws `invalidDefinition` when a declared check or functional index uses a dropped column, or when a dropped table still has declared objects (a table replaced by hand): remove them in that migration's definition and add them again in the next. A SQLite rebuild clears the table and `composeMigrationSql` creates its declared indexes again; a SQLite column renamed away takes its indexes with it (SQLite rewrites their expressions to the new name), so they are rebuilt on the column of the old name as on PostgreSQL. Table renames are followed in order, so a table renamed away and then dropped is cleared. Only tables in the handle's schema count (an unqualified name is the handle's); a MySQL definition with no `schema` throws on a database-qualified name, since it cannot tell which database that is.
+
+`replayMigrationChanges(changes)` folds saved changes, oldest first, into one definition. It matches objects by the names they hold in the database, under the same rules that refuse two objects of one name in a definition, not only by where they are declared: on MySQL and SQLite names ignore case, so `User.email` and `User.Email` hold one name, and on PostgreSQL a check and an exclusion of one table share a constraint name. An added object replaces every object holding one of its names. A dropped one removes each holder its drop statement reaches: on PostgreSQL `DROP CONSTRAINT` takes a check or an exclusion of the name, and `DROP INDEX` only an index; a check and an expression index can share a name. A table the migration cleared first loses all its objects. A table it renamed away (PostgreSQL and MySQL, recorded as `renamedTables`) takes its objects with it under their old names, so replay throws `invalidDefinition` if one still holds any it held before that migration: move them to the new name in the migration's definition, which drops them before Prisma's rename and creates them after it. Objects the migration itself creates on a table renamed into the old name (a table swap) are kept. MySQL renames are read from `RENAME TABLE` and from every `ALTER TABLE ... RENAME [TO | AS]` clause.
+
+Two merged branches that each added a migration replay to both their objects; deleting an unapplied migration's folder removes its change, so the next migration writes its objects again. Every change must come from this handle's namespace and schema (an omitted PostgreSQL schema is `public`), and the result is validated as a definition, so a hand-edited or corrupt file throws `invalidDefinition`.
 
 ### `dropManaged(conn)`
 
@@ -488,16 +522,18 @@ Builds Prisma's own new indexes `CONCURRENTLY`, outside any transaction, before 
 
 ### Generated names
 
-Every object is named `ixddl_<namespace>_<Table>_<key>`.
+Every object is named `ixddl_<namespace>_<Table>$<key>`.
 
 ```
-ixddl_app_Wallet_nonnegativeBalance
-ixddl_app_VeryLongOrganizationMembershipTableName_very_3c7fa33d   (key "very_long_descriptive_constraint": truncated + hashed)
-ixddl_app_Audit_Log_check_1ece522f                                (table "Audit-Log": sanitised + hashed)
+ixddl_app_Wallet$nonnegativeBalance
+ixddl_app_VeryLongOrganizationMembershipTableName$very_3c7fa33d   (key "very_long_descriptive_constraint": truncated + hashed)
+ixddl_app_Audit_Log$check_1ece522f                                (table "Audit-Log": sanitised + hashed)
 ```
 
 - Characters outside `[A-Za-z0-9_]` in the table name or key become `_`, and an 8-hex SHA-256 suffix is added so `Audit-Log` and `Audit_Log` stay distinct.
+- `$` (`MANAGED_NAME_SEPARATOR`) separates the table from the key. It never occurs in a sanitized part, so `A_B.c` and `A.B_c` get different names (`ixddl_app_A_B$c`, `ixddl_app_A$B_c`). The three databases accept it in a quoted name, and the library always quotes.
 - If the name exceeds the dialect limit (PostgreSQL 63 bytes, MySQL 64, SQLite 128), the head is truncated and the same hash suffix is added. If the namespace alone leaves no room, `defineDdl` throws `invalidDefinition`.
+- When replay reads a Prisma `DROP TABLE` or rename, MySQL table names are compared exactly, as the database spells them (MySQL on Unix keeps their case, and Prisma writes each table that way). Index and check names are compared without case, as MySQL compares them, and two tables that differ only in case cannot hold indexes of one key, across branches too: replay keeps one of them.
 - MySQL and SQLite ignore case in these names, and the library matches them the same way: changing only the case of a key is a changed object, not a new one. Namespaces are matched exactly, so `app` and `App` never touch each other's objects, though they cannot both use the same table and key.
 - Namespaces cannot contain `_`, so the prefix `ixddl_<namespace>_` of one namespace is never a prefix of another's.
 
@@ -531,9 +567,9 @@ BEGIN
   FROM pg_catalog.pg_constraint c
   JOIN pg_catalog.pg_class r ON r.oid = c.conrelid
   JOIN pg_catalog.pg_namespace n ON n.oid = r.relnamespace
-  WHERE n.nspname = 'public' AND r.relname = 'Wallet' AND c.conname = 'ixddl_app_Wallet_nonnegativeBalance';
+  WHERE n.nspname = 'public' AND r.relname = 'Wallet' AND c.conname = 'ixddl_app_Wallet$nonnegativeBalance';
   PERFORM pg_catalog.set_config('search_path', _old_sp, true);
-  EXECUTE pg_catalog.format('COMMENT ON CONSTRAINT %I ON %I.%I IS %L', 'ixddl_app_Wallet_nonnegativeBalance', 'public', 'Wallet',
+  EXECUTE pg_catalog.format('COMMENT ON CONSTRAINT %I ON %I.%I IS %L', 'ixddl_app_Wallet$nonnegativeBalance', 'public', 'Wallet',
     'prisma-ddl:v1:app:check:nonnegativeBalance:1350a7e51a73d5cc:' || pg_catalog.md5(_def));
 END;
 $ixddl$;
@@ -666,7 +702,7 @@ export const conn: SqlConnection = {
 | `@inixiative/prisma-ddl/sqlite` | `defineDdl`, `DdlError` | `SqliteDdlDefinition`, `SqliteTableDdl`, `SqliteExpressionIndex`, `SqliteDdlHandle` |
 | `@inixiative/prisma-ddl` | `definePostgresDdl`, `defineMysqlDdl`, `defineSqliteDdl`, `DdlError`, `prepareConcurrentMigrationSql` | All of the above |
 
-Every subpath also exports the shared types `DdlErrorCode`, `DdlDiagnostic`, `DdlDiagnosticCode`, `DdlObjectKind`, `VerifyResult`, `SyncOptions`, `SyncResult`, `MigrationSqlParts`, and `SqlConnection` (the root adds `DdlDialect`).
+Every subpath also exports the shared types `DdlErrorCode`, `DdlDiagnostic`, `DdlDiagnosticCode`, `DdlObjectKind`, `VerifyResult`, `SyncOptions`, `SyncResult`, `MigrationSqlParts`, `SqlConnection`, `DdlMigrationChange`, `DdlMigrationChangeObject`, and `DdlMigrationChangePath` (the root adds `DdlDialect`).
 
 `prepareConcurrentMigrationSql(sql, defaultSchema = 'public', skipPrefix?)` is the rewrite `composeMigrationSql` applies with `concurrentIndexes`: it adds `IF NOT EXISTS` to `CREATE [UNIQUE] INDEX` statements whose table is not created, structurally altered, or whose index is not dropped in the same SQL, skipping names that start with `skipPrefix`.
 

@@ -59,12 +59,12 @@ describe('prismaDdl engine globals', () => {
 describe('naming, bounds, quoting, and markers', () => {
   test('managedObjectName bounds identifiers and avoids sanitization collisions (Audit-Log vs Audit_Log)', () => {
     const shortName = managedObjectName('app', 'User', 'email_lower', 63);
-    expect(shortName).toBe('ixddl_app_User_email_lower');
+    expect(shortName).toBe('ixddl_app_User$email_lower');
 
     const hyphenTable = managedObjectName('app', 'Audit-Log', 'check', 63);
     const underscoreTable = managedObjectName('app', 'Audit_Log', 'check', 63);
     expect(hyphenTable).not.toBe(underscoreTable);
-    expect(hyphenTable.startsWith('ixddl_app_Audit_Log_check_')).toBe(true);
+    expect(hyphenTable.startsWith('ixddl_app_Audit_Log$check_')).toBe(true);
 
     const longA = managedObjectName(
       'template',
@@ -356,7 +356,7 @@ describe('define-time validation & cross-dialect feature rejection', () => {
       query: async (sql: string) =>
         (sql.includes('VERSION()')
           ? [{ version: '10.6.12-MariaDB', db: 'd' }]
-          : [{ tableName: 'T', name: 'ixddl_app_T_old', enforced: 'YES', clause: '1' }]) as never,
+          : [{ tableName: 'T', name: 'ixddl_app_T$old', enforced: 'YES', clause: '1' }]) as never,
       execute: async (sql: string) => void executed.push(sql),
     };
     await expect(ddl.sync(mariaDb, { prune: true })).rejects.toMatchObject({
@@ -521,12 +521,12 @@ describe('SQL lexing, Prisma migration analysis, concurrent rewriting, and delta
     });
     const pgComposed = pgV2.composeMigrationSql(pgV1.definition, 'DROP TABLE "User";\n');
     // Drops on User MUST appear BEFORE DROP TABLE "User";
-    expect(pgComposed.indexOf('DROP CONSTRAINT IF EXISTS "ixddl_app_User_nonempty"')).toBeLessThan(
+    expect(pgComposed.indexOf('DROP CONSTRAINT IF EXISTS "ixddl_app_User$nonempty"')).toBeLessThan(
       pgComposed.indexOf('DROP TABLE "User";'),
     );
     // Exclusion drop on Booking MUST appear BEFORE check create with same name
-    expect(pgComposed.indexOf('DROP CONSTRAINT IF EXISTS "ixddl_app_Booking_slot"')).toBeLessThan(
-      pgComposed.indexOf('ADD CONSTRAINT "ixddl_app_Booking_slot" CHECK'),
+    expect(pgComposed.indexOf('DROP CONSTRAINT IF EXISTS "ixddl_app_Booking$slot"')).toBeLessThan(
+      pgComposed.indexOf('ADD CONSTRAINT "ixddl_app_Booking$slot" CHECK'),
     );
 
     const myV1 = defineMysqlDdl({
@@ -541,7 +541,7 @@ describe('SQL lexing, Prisma migration analysis, concurrent rewriting, and delta
     });
     const myV2 = defineMysqlDdl({ namespace: 'app', schema: 'mydb', tables: {} });
     const myDrop = myV2.composeMigrationSql(myV1.definition, 'DROP TABLE `User`;\n');
-    expect(myDrop.indexOf('DROP CHECK `ixddl_app_User_nonempty`')).toBeLessThan(
+    expect(myDrop.indexOf('DROP CHECK `ixddl_app_User$nonempty`')).toBeLessThan(
       myDrop.indexOf('DROP TABLE `User`;'),
     );
   });
@@ -570,12 +570,12 @@ describe('SQL lexing, Prisma migration analysis, concurrent rewriting, and delta
       },
     });
     const composed = sq.composeMigrationSql(sq.definition, prismaRedefine);
-    expect(composed).toContain('CREATE UNIQUE INDEX "ixddl_app_User_email_lower"');
+    expect(composed).toContain('CREATE UNIQUE INDEX "ixddl_app_User$email_lower"');
     // Dropped first, so the new index can be created even when the old table is kept under another name
-    expect(composed.indexOf('DROP INDEX IF EXISTS "ixddl_app_User_email_lower"')).toBeLessThan(
+    expect(composed.indexOf('DROP INDEX IF EXISTS "ixddl_app_User$email_lower"')).toBeLessThan(
       composed.indexOf('DROP TABLE "User"'),
     );
-    expect(composed).toContain('DROP INDEX IF EXISTS "ixddl_app_User_email_lower"');
+    expect(composed).toContain('DROP INDEX IF EXISTS "ixddl_app_User$email_lower"');
   });
 
   test('PostgreSQL DO blocks pick dynamic dollar-quote tag when table/schema contains $ixddl$', () => {
@@ -601,7 +601,7 @@ describe('SQL lexing, Prisma migration analysis, concurrent rewriting, and delta
     expect(current.composeMigrationSql(saved)).toBe(
       current.composeMigrationSql(previous.definition),
     );
-    expect(current.composeMigrationSql(saved)).toContain('ixddl_app_User_nonempty');
+    expect(current.composeMigrationSql(saved)).toContain('ixddl_app_User$nonempty');
     expect(previous.composeMigrationSql(saved)).toBe('');
   });
 

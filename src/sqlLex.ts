@@ -4,8 +4,8 @@ export type SqlStatementSpan = {
   readonly end: number;
 };
 
-const skipLineComment = (sql: string, start: number): number => {
-  let i = start + 2;
+const skipLineComment = (sql: string, start: number, delimiterLength: number): number => {
+  let i = start + delimiterLength;
   while (i < sql.length && sql[i] !== '\n') i++;
   return i;
 };
@@ -73,14 +73,52 @@ export const unquoteIdentifier = (raw: string): string => {
   return trimmed;
 };
 
+export type SqlLexOptions = { readonly nestedComments?: boolean; readonly dialect?: 'mysql' };
+
 /**
- * Split a SQL script into top-level statement spans, respecting single/double/backtick quotes,
- * PostgreSQL `E'...'` and dollar-quoted strings, and line and block comments (nested unless told otherwise).
+ * When a comment, string or quoted identifier starts at `i`, the index just past it; otherwise
+ * `undefined`. PostgreSQL `E'...'` and dollar-quoted strings count; with `dialect: 'mysql'`, strings
+ * take backslash escapes, `#` starts a comment, comments never nest, and neither `E'...'` nor dollar
+ * quoting exists.
+ */
+export const skipSqlLiteralOrComment = (
+  sql: string,
+  i: number,
+  { nestedComments = true, dialect }: SqlLexOptions = {},
+): number | undefined => {
+  const mysql = dialect === 'mysql';
+  const ch = sql[i] ?? '';
+  const next = sql[i + 1];
+  // MySQL starts a `--` comment only before whitespace or the end.
+  if (ch === '-' && next === '-' && (!mysql || /^\s?$/.test(sql[i + 2] ?? '')))
+    return skipLineComment(sql, i, 2);
+  if (mysql && ch === '#') return skipLineComment(sql, i, 1);
+  if (ch === '/' && next === '*') return skipBlockComment(sql, i, nestedComments && !mysql);
+  const wordBefore = /[A-Za-z0-9_$]/.test(sql[i - 1] ?? '');
+  if (!mysql && (ch === 'E' || ch === 'e') && next === "'" && !wordBefore)
+    return skipDelimited(sql, i + 1, "'", true);
+  if (ch === "'" || ch === '"' || ch === '`') return skipDelimited(sql, i, ch, mysql && ch !== '`');
+  if (!mysql && ch === '$' && !wordBefore) return skipDollarQuoted(sql, i) ?? undefined;
+  return undefined;
+};
+
+const isComment = (sql: string, i: number, mysql: boolean): boolean => {
+  const ch = sql[i];
+  const next = sql[i + 1];
+  if (ch === '/' && next === '*') return true;
+  if (mysql && ch === '#') return true;
+  return ch === '-' && next === '-' && (!mysql || /^\s?$/.test(sql[i + 2] ?? ''));
+};
+
+/**
+ * Split a SQL script into top-level statement spans, respecting comments, strings and quoted
+ * identifiers as `skipSqlLiteralOrComment` reads them.
  */
 export const splitSqlStatements = (
   sql: string,
-  { nestedComments = true }: { readonly nestedComments?: boolean } = {},
+  options: SqlLexOptions = {},
 ): SqlStatementSpan[] => {
+  const mysql = options.dialect === 'mysql';
   const spans: SqlStatementSpan[] = [];
   let start = 0;
   let i = 0;
@@ -94,14 +132,8 @@ export const splitSqlStatements = (
 
   while (i < sql.length) {
     const ch = sql[i] ?? '';
-    const next = sql[i + 1];
-
-    if (ch === '-' && next === '-') {
-      i = skipLineComment(sql, i);
-      continue;
-    }
-    if (ch === '/' && next === '*') {
-      i = skipBlockComment(sql, i, nestedComments);
+    if (isComment(sql, i, mysql)) {
+      i = skipSqlLiteralOrComment(sql, i, options) ?? i + 1;
       continue;
     }
     if (ch === ';') {
@@ -114,15 +146,7 @@ export const splitSqlStatements = (
       continue;
     }
     codeStart ??= i;
-    if ((ch === 'E' || ch === 'e') && next === "'" && !/[A-Za-z0-9_$]/.test(sql[i - 1] ?? '')) {
-      i = skipDelimited(sql, i + 1, "'", true);
-    } else if (ch === "'" || ch === '"' || ch === '`') {
-      i = skipDelimited(sql, i, ch, false);
-    } else if (ch === '$' && !/[A-Za-z0-9_$]/.test(sql[i - 1] ?? '')) {
-      i = skipDollarQuoted(sql, i) ?? i + 1;
-    } else {
-      i++;
-    }
+    i = skipSqlLiteralOrComment(sql, i, options) ?? i + 1;
   }
 
   flush(sql.length);

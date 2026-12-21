@@ -1,11 +1,24 @@
 import { engineGlobals } from '@inixiative/globals';
 import '../engineGlobals';
-import { assertNoUnknownKeys, managedPrefix } from '../naming';
-import { prepareConcurrentMigrationSql, spliceDdlIntoSql } from '../prismaMigrations';
+import { declarationUsesColumn } from '../declarationUsesColumn';
+import { copyPlainDefinition } from '../definitionCopy';
+import { type MigrationChangeDialect, makeMigrationChangeMethods } from '../migrationChanges';
+import { assertNoUnknownKeys, managedObjectName, managedPrefix } from '../naming';
+import {
+  extractTableChanges,
+  prepareConcurrentMigrationSql,
+  spliceDdlIntoSql,
+} from '../prismaMigrations';
 import { makeVerifyOrThrow, previousSpecOf, renderSpecDelta } from '../reconcile';
 import type { MigrationSqlParts } from '../types';
 import { prebuildPostgresConcurrentPrismaIndexes } from './concurrent';
-import { type NormalizedPostgresSpec, normalizePostgresInput } from './normalize';
+import {
+  type NormalizedPostgresSpec,
+  normalizePostgresInput,
+  POSTGRES_MAX_IDENTIFIER_BYTES,
+  POSTGRES_TABLE_KEYS,
+  postgresNameClaimsOf,
+} from './normalize';
 import {
   renderPostgresCheckAddSql,
   renderPostgresConstraintDropSql,
@@ -26,6 +39,11 @@ import { verifyPostgresDdl } from './verify';
 
 export type { PrismaDdlEngineGlobals } from '../engineGlobals';
 export { DdlError, type DdlErrorCode } from '../errors';
+export type {
+  DdlMigrationChange,
+  DdlMigrationChangeObject,
+  DdlMigrationChangePath,
+} from '../migrationChanges';
 export { prepareConcurrentMigrationSql } from '../prismaMigrations';
 export type {
   DdlDiagnostic,
@@ -51,9 +69,31 @@ export type {
 
 const POSTGRES_COMPOSE_OPTION_KEYS = new Set(['concurrentIndexes']);
 
+const postgresMigrationChanges: MigrationChangeDialect<PostgresDdlDefinition> = {
+  define: (definition) => defineDdl(definition),
+  fields: POSTGRES_TABLE_KEYS,
+  objectNameOf: (namespace, table, key) =>
+    managedObjectName(namespace, table, key, POSTGRES_MAX_IDENTIFIER_BYTES),
+  claimsOf: postgresNameClaimsOf,
+  // `DROP CONSTRAINT` takes a check or an exclusion of the name; `DROP INDEX` only an index.
+  dropFamilyOf: (field) => (field === 'expressionIndexes' ? 'index' : 'constraint'),
+  tableKeyOf: (table) => table,
+  tableChangesOf: (sql, schema) => extractTableChanges(sql, 'postgresql', schema),
+  recreatesAfterPrismaDrops: true,
+  usesColumn: (_field, declaration, column) =>
+    declarationUsesColumn(declaration, column, 'postgresql'),
+};
+
+/** Whether Prisma's SQL removed the declared object at `table`, `field`, `key`. */
+type RemovedByPrisma = (
+  object: { readonly table: string; readonly key: string },
+  field: string,
+) => boolean;
+
 const renderPostgresDelta = (
   spec: NormalizedPostgresSpec,
   previous: NormalizedPostgresSpec | null,
+  removedByPrisma?: RemovedByPrisma,
 ): { readonly drops: readonly string[]; readonly creates: readonly string[] } => {
   const checks = renderSpecDelta({
     current: spec.checks,
@@ -65,6 +105,7 @@ const renderPostgresDelta = (
       renderPostgresCheckAddSql(spec.schema, c, false),
       renderPostgresConstraintMarkerBlock(spec.namespace, spec.schema, c),
     ],
+    isRebuilt: (c) => removedByPrisma?.(c, 'checkConstraints') ?? false,
   });
   const indexes = renderSpecDelta({
     current: spec.expressionIndexes,
@@ -76,6 +117,7 @@ const renderPostgresDelta = (
       renderPostgresExpressionIndexCreateSql(spec.schema, i, false),
       renderPostgresIndexMarkerBlock(spec.namespace, spec.schema, i),
     ],
+    isRebuilt: (i) => removedByPrisma?.(i, 'expressionIndexes') ?? false,
   });
   const exclusions = renderSpecDelta({
     current: spec.exclusions,
@@ -87,6 +129,7 @@ const renderPostgresDelta = (
       renderPostgresExclusionAddSql(spec.schema, e),
       renderPostgresConstraintMarkerBlock(spec.namespace, spec.schema, e),
     ],
+    isRebuilt: (e) => removedByPrisma?.(e, 'exclusionConstraints') ?? false,
   });
   return {
     drops: [...indexes.drops, ...exclusions.drops, ...checks.drops],
@@ -96,20 +139,54 @@ const renderPostgresDelta = (
 
 /** Declare PostgreSQL DDL objects managed alongside Prisma (`extensions`, `checkConstraints`, `expressionIndexes`, `exclusionConstraints`). */
 export const defineDdl = (input: PostgresDdlDefinition): PostgresDdlHandle => {
-  const spec = normalizePostgresInput(input);
+  const definition = copyPlainDefinition(input, normalizePostgresInput);
+  const spec = normalizePostgresInput(definition);
+  const migrationChanges = makeMigrationChangeMethods(
+    definition,
+    spec,
+    normalizePostgresInput,
+    postgresMigrationChanges,
+  );
   const verify = (connection: Parameters<PostgresDdlHandle['verify']>[0]) =>
     verifyPostgresDdl(connection, spec);
 
-  const migrationSqlParts = (previous: PostgresDdlDefinition | null): MigrationSqlParts => {
+  const renderMigrationSqlParts = (
+    previous: PostgresDdlDefinition | null,
+    removedByPrisma?: RemovedByPrisma,
+  ): MigrationSqlParts => {
     const prevSpec = previousSpecOf(previous, spec, normalizePostgresInput);
     const prevExtensions = new Set(prevSpec?.extensions ?? []);
     const newExtensions = spec.extensions
       .filter((ext) => !prevExtensions.has(ext))
       .map(renderPostgresExtensionSql);
-    const delta = renderPostgresDelta(spec, prevSpec);
+    const delta = renderPostgresDelta(spec, prevSpec, removedByPrisma);
     return {
       before: [...newExtensions, ...delta.drops].join('\n\n'),
       after: delta.creates.join('\n\n'),
+    };
+  };
+  const migrationSqlParts = (previous: PostgresDdlDefinition | null): MigrationSqlParts =>
+    renderMigrationSqlParts(previous);
+
+  /**
+   * PostgreSQL drops a table's managed objects with the table, and the ones that use a column with
+   * the column, so `composeMigrationSql` drops them first and creates them again after Prisma's SQL.
+   */
+  const removedByPrismaOf = (prismaMigrationSql: string): RemovedByPrisma => {
+    const { dropped, droppedColumns } = extractTableChanges(
+      prismaMigrationSql,
+      'postgresql',
+      spec.schema,
+    );
+    const tables = definition.tables as
+      | Record<string, Record<string, Record<string, unknown> | undefined> | undefined>
+      | undefined;
+    return ({ table, key }, field) => {
+      if (dropped.has(table)) return true;
+      const declaration = tables?.[table]?.[field]?.[key];
+      return [...(droppedColumns.get(table) ?? [])].some((column) =>
+        declarationUsesColumn(declaration, column, 'postgresql'),
+      );
     };
   };
 
@@ -133,7 +210,7 @@ export const defineDdl = (input: PostgresDdlDefinition): PostgresDdlHandle => {
           managedPrefix(spec.namespace),
         )
       : prismaMigrationSql;
-    const parts = migrationSqlParts(previous);
+    const parts = renderMigrationSqlParts(previous, removedByPrismaOf(prismaMigrationSql));
     return spliceDdlIntoSql(basePrismaSql, parts.before, parts.after);
   };
 
@@ -142,7 +219,7 @@ export const defineDdl = (input: PostgresDdlDefinition): PostgresDdlHandle => {
     namespace: spec.namespace,
     schema: spec.schema,
     extensions: spec.extensions,
-    definition: structuredClone(input),
+    definition: structuredClone(definition),
     ensureExtensions: (connection) => ensurePostgresExtensions(connection, spec),
     sync: (connection, options) => syncPostgresDdl(connection, spec, options),
     verify,
@@ -152,5 +229,7 @@ export const defineDdl = (input: PostgresDdlDefinition): PostgresDdlHandle => {
       prebuildPostgresConcurrentPrismaIndexes(connection, spec, pendingMigrationSqls),
     migrationSqlParts,
     composeMigrationSql,
+    migrationChangeSince: migrationChanges.migrationChangeSince,
+    replayMigrationChanges: migrationChanges.replayMigrationChanges,
   });
 };

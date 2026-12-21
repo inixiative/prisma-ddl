@@ -1,3 +1,4 @@
+import type { DdlMigrationChange } from '../migrationChanges';
 import type {
   MigrationSqlParts,
   SqlConnection,
@@ -70,7 +71,7 @@ export type PostgresDdlHandle = {
   readonly namespace: string;
   readonly schema: string;
   readonly extensions: readonly string[];
-  /** The definition as plain JSON. Save it beside each migration to pass as the next one's `previous`. */
+  /** The definition as plain JSON, copied when the handle was defined. */
   readonly definition: PostgresDdlDefinition;
   /** Ensure all declared PostgreSQL extensions exist (idempotent pre-step before Prisma). */
   ensureExtensions(connection: SqlConnection): Promise<void>;
@@ -101,4 +102,19 @@ export type PostgresDdlHandle = {
     prismaMigrationSql?: string,
     options?: PostgresComposeMigrationOptions,
   ): string;
+  /**
+   * What turns `previous` into this definition, as plain JSON to save in the migration's folder.
+   * A declaration that renders the same SQL is no change. Pass the Prisma SQL you gave
+   * `composeMigrationSql`: a table it drops takes its managed objects with it.
+   */
+  migrationChangeSince(
+    previous: PostgresDdlDefinition | null,
+    prismaMigrationSql?: string,
+  ): DdlMigrationChange;
+  /**
+   * The definition the saved `changes` produce together, oldest first (`null` when there are none).
+   * Pass it as `previous` to `migrationSqlParts` or `composeMigrationSql`; it stays right when
+   * branches merge and when an unapplied migration is deleted.
+   */
+  replayMigrationChanges(changes: readonly DdlMigrationChange[]): PostgresDdlDefinition | null;
 };

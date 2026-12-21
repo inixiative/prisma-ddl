@@ -1,7 +1,9 @@
+import type { DdlNameClaim } from '../migrationChanges';
 import {
   assertIdentifier,
   assertNamespace,
   assertNoUnknownKeys,
+  assertOptionalBoolean,
   assertSimpleSqlName,
   assertSqlExpression,
   assertUniqueObjectNames,
@@ -11,6 +13,13 @@ import {
 import type { SqliteDdlDefinition } from './types';
 
 export const SQLITE_MAX_IDENTIFIER_BYTES = 128;
+
+/** The name a SQLite index holds, case-insensitively, across the database. */
+export const sqliteNameClaimsOf = (
+  _field: string,
+  _table: string,
+  objectName: string,
+): readonly DdlNameClaim[] => [{ scope: 'index', name: objectName.toLowerCase() }];
 
 export type NormalizedSqliteExpressionIndex = {
   readonly kind: 'expressionIndex';
@@ -29,7 +38,7 @@ export type NormalizedSqliteSpec = {
 };
 
 const SQLITE_TOP_KEYS = new Set(['namespace', 'tables']);
-const SQLITE_TABLE_KEYS = new Set(['expressionIndexes']);
+export const SQLITE_TABLE_KEYS: ReadonlySet<string> = new Set(['expressionIndexes']);
 const SQLITE_INDEX_KEYS = new Set(['expression', 'unique', 'where']);
 const OTHER_DIALECT_TOP_KEYS = new Set(['schema', 'extensions']);
 const OTHER_DIALECT_TABLE_KEYS = new Set(['checkConstraints', 'exclusionConstraints']);
@@ -64,7 +73,9 @@ export const normalizeSqliteInput = (input: SqliteDdlDefinition): NormalizedSqli
         `tables.${table}.expressionIndexes.${key}.expression`,
         idx.expression,
       );
-      const unique = idx.unique ?? false;
+      const unique =
+        assertOptionalBoolean(`tables.${table}.expressionIndexes.${key}.unique`, idx.unique) ??
+        false;
       const where =
         idx.where !== undefined
           ? assertSqlExpression(`tables.${table}.expressionIndexes.${key}.where`, idx.where)
@@ -90,13 +101,14 @@ export const normalizeSqliteInput = (input: SqliteDdlDefinition): NormalizedSqli
     }
   }
 
-  assertUniqueObjectNames([
-    ...expressionIndexes.map((idx) => ({
-      scope: 'index',
-      name: idx.objectName.toLowerCase(),
-      label: `expressionIndex '${idx.table}.${idx.key}'`,
-    })),
-  ]);
+  assertUniqueObjectNames(
+    expressionIndexes.flatMap((idx) =>
+      sqliteNameClaimsOf('expressionIndexes', idx.table, idx.objectName).map((claim) => ({
+        ...claim,
+        label: `expressionIndex '${idx.table}.${idx.key}'`,
+      })),
+    ),
+  );
 
   return Object.freeze({ namespace, expressionIndexes });
 };

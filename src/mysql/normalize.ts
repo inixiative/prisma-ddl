@@ -1,8 +1,10 @@
 import { DdlError } from '../errors';
+import type { DdlNameClaim } from '../migrationChanges';
 import {
   assertIdentifier,
   assertNamespace,
   assertNoUnknownKeys,
+  assertOptionalBoolean,
   assertSimpleSqlName,
   assertSqlExpression,
   assertUniqueObjectNames,
@@ -14,6 +16,19 @@ import { type NormalizedCheck, normalizeCheckConstraints } from '../reconcile';
 import type { MysqlDdlDefinition } from './types';
 
 export const MYSQL_MAX_IDENTIFIER_BYTES = 64;
+
+/**
+ * The names a MySQL object holds, without case: a check's across the database, an index's on its
+ * table. The table is folded too, as this library's catalog reads group MySQL indexes by table.
+ */
+export const mysqlNameClaimsOf = (
+  field: string,
+  table: string,
+  objectName: string,
+): readonly DdlNameClaim[] =>
+  field === 'checkConstraints'
+    ? [{ scope: 'check', name: objectName.toLowerCase() }]
+    : [{ scope: `index:${table.toLowerCase()}`, name: objectName.toLowerCase() }];
 
 export type NormalizedMysqlExpressionIndex = {
   readonly kind: 'expressionIndex';
@@ -34,7 +49,10 @@ export type NormalizedMysqlSpec = {
 };
 
 const MYSQL_TOP_KEYS = new Set(['namespace', 'schema', 'tables']);
-const MYSQL_TABLE_KEYS = new Set(['checkConstraints', 'expressionIndexes']);
+export const MYSQL_TABLE_KEYS: ReadonlySet<string> = new Set([
+  'checkConstraints',
+  'expressionIndexes',
+]);
 const MYSQL_INDEX_KEYS = new Set(['expression', 'unique']);
 const OTHER_DIALECT_TOP_KEYS = new Set(['extensions']);
 const OTHER_DIALECT_TABLE_KEYS = new Set(['exclusionConstraints']);
@@ -81,7 +99,9 @@ export const normalizeMysqlInput = (input: MysqlDdlDefinition): NormalizedMysqlS
         `tables.${table}.expressionIndexes.${key}.expression`,
         idx.expression,
       );
-      const unique = idx.unique ?? false;
+      const unique =
+        assertOptionalBoolean(`tables.${table}.expressionIndexes.${key}.unique`, idx.unique) ??
+        false;
       const digest = specDigest(['mysql', 'expressionIndex', table, key, unique, expression]);
       const marker = formatMarker(namespace, 'expressionIndex', key, digest);
       if (Buffer.byteLength(marker, 'utf8') > MYSQL_MAX_INDEX_COMMENT_BYTES) {
@@ -103,18 +123,17 @@ export const normalizeMysqlInput = (input: MysqlDdlDefinition): NormalizedMysqlS
     }
   }
 
-  assertUniqueObjectNames([
-    ...checks.map((c) => ({
-      scope: 'check',
-      name: c.objectName.toLowerCase(),
-      label: `check '${c.table}.${c.key}'`,
-    })),
-    ...expressionIndexes.map((idx) => ({
-      scope: `index:${idx.table.toLowerCase()}`,
-      name: idx.objectName.toLowerCase(),
-      label: `expressionIndex '${idx.table}.${idx.key}'`,
-    })),
-  ]);
+  assertUniqueObjectNames(
+    [
+      ...checks.map((c) => ['checkConstraints', 'check', c] as const),
+      ...expressionIndexes.map((idx) => ['expressionIndexes', 'expressionIndex', idx] as const),
+    ].flatMap(([field, kind, object]) =>
+      mysqlNameClaimsOf(field, object.table, object.objectName).map((claim) => ({
+        ...claim,
+        label: `${kind} '${object.table}.${object.key}'`,
+      })),
+    ),
+  );
 
   return Object.freeze({ namespace, schema, checks, expressionIndexes });
 };

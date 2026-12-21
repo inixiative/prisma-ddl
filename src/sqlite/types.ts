@@ -1,3 +1,4 @@
+import type { DdlMigrationChange } from '../migrationChanges';
 import type {
   MigrationSqlParts,
   SqlConnection,
@@ -32,7 +33,7 @@ export type SqliteDdlDefinition = {
 export type SqliteDdlHandle = {
   readonly dialect: 'sqlite';
   readonly namespace: string;
-  /** The definition as plain JSON. Save it beside each migration to pass as the next one's `previous`. */
+  /** The definition as plain JSON, copied when the handle was defined. */
   readonly definition: SqliteDdlDefinition;
   /** Reconcile managed objects against a live SQLite database. */
   sync(connection: SqlConnection, options?: SyncOptions): Promise<SyncResult>;
@@ -50,4 +51,19 @@ export type SqliteDdlHandle = {
    * Prisma's SQLite `RedefineTables` (`DROP TABLE` / `ALTER TABLE ... RENAME TO`) blocks.
    */
   composeMigrationSql(previous: SqliteDdlDefinition | null, prismaMigrationSql?: string): string;
+  /**
+   * What turns `previous` into this definition, as plain JSON to save in the migration's folder.
+   * A declaration that renders the same SQL is no change. Pass the Prisma SQL you gave
+   * `composeMigrationSql`: a table it drops takes its managed objects with it, and a table it rebuilds has its indexes created again.
+   */
+  migrationChangeSince(
+    previous: SqliteDdlDefinition | null,
+    prismaMigrationSql?: string,
+  ): DdlMigrationChange;
+  /**
+   * The definition the saved `changes` produce together, oldest first (`null` when there are none).
+   * Pass it as `previous` to `migrationSqlParts` or `composeMigrationSql`; it stays right when
+   * branches merge and when an unapplied migration is deleted.
+   */
+  replayMigrationChanges(changes: readonly DdlMigrationChange[]): SqliteDdlDefinition | null;
 };
