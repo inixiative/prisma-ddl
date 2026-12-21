@@ -12,7 +12,8 @@ export type PrismaProject = {
   readonly root: string;
   /** The project's own Prisma CLI entry. */
   readonly prismaEntry: string;
-  readonly databaseUrl: string;
+  /** `datasource.url` from prisma.config.ts; only a command that connects needs it. */
+  readonly databaseUrl: string | undefined;
   readonly schemaPath: string;
   readonly migrationsDir: string;
   /** Resolves packages (`pg`, `mysql2`) from the project, not from prisma-ddl. */
@@ -99,12 +100,6 @@ export const loadPrismaProject = async (options: {
   const { resolvedPath, config } = await loadPrismaConfig(prismaPackageJson, cwd, options.config);
   const root = resolvedPath ? dirname(resolvedPath) : cwd;
 
-  const databaseUrl = config.datasource?.url;
-  if (!databaseUrl)
-    throw new CliError(
-      'prisma.config.ts sets no `datasource.url`. prisma-ddl works on the database Prisma does, so it reads the URL there.',
-    );
-
   const schemaPath = options.schema
     ? resolve(cwd, options.schema)
     : config.schema
@@ -118,9 +113,17 @@ export const loadPrismaProject = async (options: {
     cwd,
     root,
     prismaEntry: prismaEntryOf(prismaPackageJson),
-    databaseUrl,
+    databaseUrl: config.datasource?.url,
     schemaPath,
     migrationsDir,
     requireFromProject: createRequire(join(root, 'package.json')),
   };
+};
+
+export const databaseUrlOf = (project: PrismaProject): string => {
+  if (!project.databaseUrl)
+    throw new CliError(
+      'prisma.config.ts sets no `datasource.url`. prisma-ddl works on the database Prisma does, so it reads the URL there.',
+    );
+  return project.databaseUrl;
 };

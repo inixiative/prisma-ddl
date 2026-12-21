@@ -2,7 +2,7 @@ import { quoteDouble } from '../../naming';
 import { isMissingDatabaseError, withConnection } from '../connect';
 import { type DdlHandle, isPostgresHandle } from '../loadDdlHandle';
 import { type ParsedCommand, prismaFlags } from '../parseCommand';
-import type { PrismaProject } from '../project';
+import { databaseUrlOf, type PrismaProject } from '../project';
 import { reportSync, verifyManagedDdl } from '../report';
 import { runPrisma } from '../runPrisma';
 
@@ -25,7 +25,7 @@ const installPostgresExtensions = async (
     );
   } catch (error) {
     if (!isMissingDatabaseError(error)) throw error;
-    const { url, database } = adminUrlOf(project.databaseUrl);
+    const { url, database } = adminUrlOf(databaseUrlOf(project));
     await withConnection(
       project,
       'postgresql',

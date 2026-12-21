@@ -1,7 +1,7 @@
 import { isAbsolute, resolve } from 'node:path';
 import type { DdlDialect, SqlConnection } from '../types';
 import { CliError } from './cliError';
-import type { PrismaProject } from './project';
+import { databaseUrlOf, type PrismaProject } from './project';
 
 type OpenConnection = { readonly connection: SqlConnection; close(): Promise<void> };
 
@@ -129,7 +129,7 @@ export const withConnection = async <T>(
   project: PrismaProject,
   dialect: DdlDialect,
   work: (connection: SqlConnection) => Promise<T>,
-  url: string = project.databaseUrl,
+  url: string = databaseUrlOf(project),
 ): Promise<T> => {
   const open = await OPENERS[dialect](project, url);
   try {

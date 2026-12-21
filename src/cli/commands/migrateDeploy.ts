@@ -3,7 +3,7 @@ import { withConnection } from '../connect';
 import { type DdlHandle, isPostgresHandle } from '../loadDdlHandle';
 import { migrationNames, migrationSqlPath, recordedMigrationNames } from '../migrations';
 import { type ParsedCommand, prismaFlags } from '../parseCommand';
-import type { PrismaProject } from '../project';
+import { databaseUrlOf, type PrismaProject } from '../project';
 import { say, verifyManagedDdl } from '../report';
 import { runPrisma } from '../runPrisma';
 
@@ -15,7 +15,7 @@ import { runPrisma } from '../runPrisma';
 const prebuildPendingIndexes = async (project: PrismaProject, handle: DdlHandle) => {
   if (!isPostgresHandle(handle)) return;
   await withConnection(project, 'postgresql', async (connection) => {
-    const recorded = await recordedMigrationNames(connection, 'postgresql', project.databaseUrl);
+    const recorded = await recordedMigrationNames(connection, 'postgresql', databaseUrlOf(project));
     const pending = migrationNames(project.migrationsDir).filter(
       (name) => !recorded.includes(name),
     );

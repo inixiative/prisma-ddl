@@ -324,6 +324,16 @@ describe('prisma-ddl command: PostgreSQL', () => {
       expect(result.err).toContain(message);
       expect(result.code).toBe(1);
     }
+    const offline = project.run(
+      ['migrate', 'diff', '--from-empty', '--to-schema', 'schema.prisma', '--script'],
+      '',
+    );
+    expect(offline.out).toContain('CREATE EXTENSION');
+    expect(offline.code).toBe(0);
+    const noDatabase = project.run(['db', 'push'], '');
+    expect(noDatabase.err).toContain('sets no `datasource.url`');
+    expect(noDatabase.code).toBe(1);
+
     rmSync(join(project.directory, 'prisma-ddl.config.ts'));
     const missing = project.run(['migrate', 'status'], url);
     expect(missing.err).toContain('No prisma-ddl.config.ts');

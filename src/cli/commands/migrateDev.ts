@@ -11,7 +11,7 @@ import {
   writeMigrationWithDdl,
 } from '../migrations';
 import { type ParsedCommand, prismaFlags } from '../parseCommand';
-import type { PrismaProject } from '../project';
+import { databaseUrlOf, type PrismaProject } from '../project';
 import { say, verifyManagedDdl } from '../report';
 import { runPrisma, runPrismaForOutput } from '../runPrisma';
 
@@ -31,7 +31,7 @@ const hasDdlToWrite = (handle: DdlHandle, project: PrismaProject): boolean => {
 const pendingMigrations = async (project: PrismaProject, handle: DdlHandle) => {
   try {
     const recorded = await withConnection(project, handle.dialect, (connection) =>
-      recordedMigrationNames(connection, handle.dialect, project.databaseUrl),
+      recordedMigrationNames(connection, handle.dialect, databaseUrlOf(project)),
     );
     return migrationNames(project.migrationsDir).filter((name) => !recorded.includes(name));
   } catch (error) {
