@@ -466,7 +466,7 @@ Both compute the delta between `previous` and the current definition; `previous 
 | Unchanged | — | — |
 | Managed objects Prisma's SQL removes: on PostgreSQL a dropped table's, and those that use a dropped column; on SQLite a rebuilt table's (`DROP TABLE` / `ALTER TABLE … RENAME TO`) — `composeMigrationSql` only (on MySQL, a declared check that uses a dropped column throws `invalidDefinition`) | Drop them (PostgreSQL) | Re-create the declared ones, even if unchanged |
 
-Drops go before Prisma's SQL so they still succeed when the same migration drops or renames the table, or when one kind replaces another under the same generated name. On PostgreSQL and SQLite each create in `after` is also preceded by a `DROP … IF EXISTS` of the same name, so an object that already holds the name (one a merged branch's replay could not see) is replaced instead of colliding; MySQL has no `IF EXISTS` for these drops, so it refuses the migrations that would need one. Within `before`, drops run indexes → exclusions → checks; within `after`, creates run checks → indexes → exclusions.
+Drops go before Prisma's SQL so they still succeed when the same migration drops or renames the table, or when one kind replaces another under the same generated name. Within `before`, drops run indexes → exclusions → checks; within `after`, creates run checks → indexes → exclusions.
 
 `composeMigrationSql` returns `before`, then Prisma's SQL, then `after`. A leading `CREATE SCHEMA IF NOT EXISTS …;` from Prisma stays first. On PostgreSQL with `concurrentIndexes`, it also rewrites Prisma's index statements as described in [Engine settings](#engine-settings-postgresql).
 
@@ -475,6 +475,8 @@ Migration SQL differs from `sync()` in three ways: PostgreSQL checks are added i
 All three dialects are tested end to end through `prisma migrate deploy`: PostgreSQL with a baseline, removals, a concurrent prebuild and a shadow-database replay; MySQL with a baseline and a change; SQLite with a baseline and a table Prisma rebuilds.
 
 ### `migrationChangeSince(previous)` and `replayMigrationChanges(changes)`
+
+**What it covers.** Every change made through the definition (adding, changing and removing checks, expression indexes and exclusions), across merged branches and deleted unapplied migrations, and what Prisma's own SQL does to those objects: a dropped table, a dropped or retyped column, a SQLite rebuild. Migrations edited by hand to rename, swap or replace tables and columns are followed where the SQL makes the result clear, and are otherwise not tracked. Run `verifyOrThrow` after `prisma migrate deploy`: it fails on any managed object that is missing, drifted or orphaned, whatever caused it.
 
 `migrationChangeSince(previous, prismaMigrationSql?)` returns what turns `previous` into the current definition, as plain JSON to save with the migration:
 

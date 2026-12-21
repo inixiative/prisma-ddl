@@ -106,7 +106,6 @@ const renderPostgresDelta = (
       renderPostgresConstraintMarkerBlock(spec.namespace, spec.schema, c),
     ],
     isRebuilt: (c) => removedByPrisma?.(c, 'checkConstraints') ?? false,
-    dropsBeforeEachCreate: true,
   });
   const indexes = renderSpecDelta({
     current: spec.expressionIndexes,
@@ -119,7 +118,6 @@ const renderPostgresDelta = (
       renderPostgresIndexMarkerBlock(spec.namespace, spec.schema, i),
     ],
     isRebuilt: (i) => removedByPrisma?.(i, 'expressionIndexes') ?? false,
-    dropsBeforeEachCreate: true,
   });
   const exclusions = renderSpecDelta({
     current: spec.exclusions,
@@ -132,7 +130,6 @@ const renderPostgresDelta = (
       renderPostgresConstraintMarkerBlock(spec.namespace, spec.schema, e),
     ],
     isRebuilt: (e) => removedByPrisma?.(e, 'exclusionConstraints') ?? false,
-    dropsBeforeEachCreate: true,
   });
   return {
     drops: [...indexes.drops, ...exclusions.drops, ...checks.drops],

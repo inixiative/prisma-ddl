@@ -56,9 +56,15 @@ const renderSqliteDelta = (
     renderDrop: (i) => renderSqliteIndexDropSql(i.objectName),
     renderCreate: (i) => [renderSqliteExpressionIndexCreateSql(i)],
     isRebuilt: (i) => isRebuilt?.(i) ?? false,
-    dropsBeforeEachCreate: true,
   });
 };
+
+/**
+ * The tables whose indexes a SQLite migration's SQL removed, ASCII-folded: one Prisma rebuilt, and one
+ * dropped after being renamed away (a rebuild written by hand), by the name it had before.
+ */
+const sqliteClearedTables = (sql: string, dropped: ReadonlySet<string>): ReadonlySet<string> =>
+  new Set([...extractRebuiltSqliteTables(sql), ...[...dropped].map(asciiLower)]);
 
 const sqliteMigrationChanges: MigrationChangeDialect<SqliteDdlDefinition> = {
   define: (definition) => defineDdl(definition),
@@ -69,11 +75,10 @@ const sqliteMigrationChanges: MigrationChangeDialect<SqliteDdlDefinition> = {
   tableKeyOf: asciiLower,
   // A renamed SQLite table keeps its indexes, and SQLite drops an index by name alone. A renamed
   // column takes its indexes along: SQLite rewrites their expressions to the new name.
-  tableChangesOf: (sql) => ({
-    dropped: extractRebuiltSqliteTables(sql),
-    renamed: new Set(),
-    droppedColumns: extractTableChanges(sql, 'sqlite', 'main').droppedColumns,
-  }),
+  tableChangesOf: (sql) => {
+    const { dropped, droppedColumns } = extractTableChanges(sql, 'sqlite', 'main');
+    return { dropped: sqliteClearedTables(sql, dropped), renamed: new Set(), droppedColumns };
+  },
   recreatesAfterPrismaDrops: true,
   usesColumn: (_field, declaration, column) => declarationUsesColumn(declaration, column, 'sqlite'),
 };
@@ -105,8 +110,8 @@ export const defineDdl = (input: SqliteDdlDefinition): SqliteDdlHandle => {
     prismaMigrationSql = '',
   ): string => {
     const prevSpec = previousSpecOf(previous, spec, normalizeSqliteInput);
-    const rebuiltTables = extractRebuiltSqliteTables(prismaMigrationSql);
-    const { droppedColumns } = extractTableChanges(prismaMigrationSql, 'sqlite', 'main');
+    const { dropped, droppedColumns } = extractTableChanges(prismaMigrationSql, 'sqlite', 'main');
+    const rebuiltTables = sqliteClearedTables(prismaMigrationSql, dropped);
     const droppedColumnsOf = (table: string) =>
       [...droppedColumns].flatMap(([name, columns]) =>
         asciiLower(name) === asciiLower(table) ? [...columns] : [],

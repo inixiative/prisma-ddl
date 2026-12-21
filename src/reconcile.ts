@@ -165,22 +165,8 @@ export const renderSpecDelta = <Item extends { readonly table: string }>(params:
   readonly renderCreate: (item: Item) => readonly string[];
   /** Whether Prisma's SQL removed `item` with its table or column, so it is created again even if unchanged. */
   readonly isRebuilt?: (item: Item) => boolean;
-  /**
-   * Put `renderDrop` (which must be `IF EXISTS`) in front of every create, so an object that already
-   * holds the name is replaced rather than colliding: one a merged branch's replay could not see.
-   */
-  readonly dropsBeforeEachCreate?: boolean;
 }): SpecDeltaChunks => {
-  const {
-    current,
-    previous,
-    keyOf,
-    digestOf,
-    renderDrop,
-    renderCreate,
-    isRebuilt,
-    dropsBeforeEachCreate,
-  } = params;
+  const { current, previous, keyOf, digestOf, renderDrop, renderCreate, isRebuilt } = params;
   const drops: string[] = [];
   const creates: string[] = [];
 
@@ -202,7 +188,6 @@ export const renderSpecDelta = <Item extends { readonly table: string }>(params:
       continue;
     }
     if (prevItem) drops.push(renderDrop(prevItem));
-    if (dropsBeforeEachCreate) creates.push(renderDrop(item));
     creates.push(...renderCreate(item));
   }
 

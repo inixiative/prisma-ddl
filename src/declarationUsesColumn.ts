@@ -32,7 +32,8 @@ const isFunctionOrType = (sql: string, start: number, end: number): boolean => {
 type ColumnDialect = 'postgresql' | 'mysql' | 'sqlite';
 
 const sqlNamesColumn = (sql: string, column: string, dialect: ColumnDialect): boolean => {
-  const identifierQuote = dialect === 'mysql' ? '`' : '"';
+  // SQLite also takes MySQL's backticks and SQL Server's brackets.
+  const identifierQuotes = dialect === 'mysql' ? '`' : dialect === 'sqlite' ? '"`[' : '"';
   const lexOptions =
     dialect === 'mysql'
       ? ({ dialect: 'mysql' } as const)
@@ -40,12 +41,16 @@ const sqlNamesColumn = (sql: string, column: string, dialect: ColumnDialect): bo
   let i = 0;
   while (i < sql.length) {
     const ch = sql[i] ?? '';
-    if (ch === identifierQuote) {
-      const end = skipDelimited(sql, i, ch, false);
-      const name = sql
-        .slice(i + 1, end - 1)
-        .split(`${ch}${ch}`)
-        .join(ch);
+    if (identifierQuotes.includes(ch)) {
+      const bracketEnd = sql.indexOf(']', i);
+      const end =
+        ch === '['
+          ? bracketEnd === -1
+            ? sql.length
+            : bracketEnd + 1
+          : skipDelimited(sql, i, ch, false);
+      const quoted = sql.slice(i + 1, end - 1);
+      const name = ch === '[' ? quoted : quoted.split(`${ch}${ch}`).join(ch);
       if (dialect === 'postgresql' ? name === column : name.toLowerCase() === column.toLowerCase())
         return true;
       i = end;
