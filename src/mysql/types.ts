@@ -32,7 +32,7 @@ export type MysqlDdlHandle = {
   readonly dialect: 'mysql';
   readonly namespace: string;
   readonly schema?: string;
-  /** The definition as plain JSON. Save it beside each migration to pass as the next one's `previous`. */
+  /** The definition as plain JSON, copied when the handle was defined. */
   readonly definition: MysqlDdlDefinition;
   /** Reconcile managed objects against a live MySQL 8 database. */
   sync(connection: SqlConnection, options?: SyncOptions): Promise<SyncResult>;

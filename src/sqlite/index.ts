@@ -1,13 +1,14 @@
-import {
-  type DdlMigrationChange,
-  type MigrationChangeDialect,
-  migrationChangeSince,
-  replayMigrationChanges,
-} from '../migrationChanges';
+import { type MigrationChangeDialect, makeMigrationChangeMethods } from '../migrationChanges';
+import { managedObjectName } from '../naming';
 import { extractRebuiltSqliteTables, spliceDdlIntoSql } from '../prismaMigrations';
 import { makeVerifyOrThrow, previousSpecOf, renderSpecDelta } from '../reconcile';
 import type { MigrationSqlParts } from '../types';
-import { type NormalizedSqliteSpec, normalizeSqliteInput } from './normalize';
+import {
+  type NormalizedSqliteSpec,
+  normalizeSqliteInput,
+  SQLITE_MAX_IDENTIFIER_BYTES,
+  sqliteNameClaimsOf,
+} from './normalize';
 import { dropManagedSqliteDdl, syncSqliteDdl, verifySqliteDdl } from './reconcile';
 import { renderSqliteExpressionIndexCreateSql, renderSqliteIndexDropSql } from './render';
 import type { SqliteDdlDefinition, SqliteDdlHandle } from './types';
@@ -51,15 +52,24 @@ const renderSqliteDelta = (
   });
 };
 
-// SQLite manages only indexes under separate names, so no name is shared.
 const sqliteMigrationChanges: MigrationChangeDialect<SqliteDdlDefinition> = {
   define: (definition) => defineDdl(definition),
-  fieldsSharingName: () => [],
+  objectNameOf: (namespace, table, key) =>
+    managedObjectName(namespace, table, key, SQLITE_MAX_IDENTIFIER_BYTES),
+  claimsOf: sqliteNameClaimsOf,
+  dropFamilyOf: (field) => field,
 };
 
 /** Declare SQLite DDL objects managed alongside Prisma (`expressionIndexes`). */
 export const defineDdl = (input: SqliteDdlDefinition): SqliteDdlHandle => {
-  const spec = normalizeSqliteInput(input);
+  const definition = structuredClone(input);
+  const spec = normalizeSqliteInput(definition);
+  const migrationChanges = makeMigrationChangeMethods(
+    definition,
+    spec,
+    normalizeSqliteInput,
+    sqliteMigrationChanges,
+  );
   const verify = (connection: Parameters<SqliteDdlHandle['verify']>[0]) =>
     verifySqliteDdl(connection, spec);
 
@@ -89,16 +99,20 @@ export const defineDdl = (input: SqliteDdlDefinition): SqliteDdlHandle => {
   return Object.freeze({
     dialect: 'sqlite',
     namespace: spec.namespace,
-    definition: structuredClone(input),
+    definition: structuredClone(definition),
     sync: (connection, options) => syncSqliteDdl(connection, spec, options),
     verify,
     verifyOrThrow: makeVerifyOrThrow(verify),
     dropManaged: (connection) => dropManagedSqliteDdl(connection, spec),
     migrationSqlParts,
     composeMigrationSql,
-    migrationChangeSince: (previous) =>
-      migrationChangeSince(previous, input, sqliteMigrationChanges),
-    replayMigrationChanges: (changes: readonly DdlMigrationChange[]) =>
-      replayMigrationChanges(changes, sqliteMigrationChanges),
+    migrationChangeSince: (previous, prismaMigrationSql) =>
+      migrationChanges.migrationChangeSince(
+        previous,
+        prismaMigrationSql === undefined
+          ? undefined
+          : extractRebuiltSqliteTables(prismaMigrationSql),
+      ),
+    replayMigrationChanges: migrationChanges.replayMigrationChanges,
   });
 };

@@ -97,6 +97,7 @@ const previous = ddl.replayMigrationChanges(saved);
 // Prisma's SQL for this migration, with the managed DDL that changed spliced in.
 //   prisma migrate dev --create-only  (or prisma migrate diff --script for a baseline)
 writeFileSync(`prisma/migrations/${name}/migration.sql`, ddl.composeMigrationSql(previous, prismaMigrationSql));
+// On SQLite, pass prismaMigrationSql as well: migrationChangeSince(previous, prismaMigrationSql).
 writeFileSync(`prisma/migrations/${name}/ddl.change.json`, JSON.stringify(ddl.migrationChangeSince(previous), null, 2));
 
 // then: prisma migrate deploy
@@ -471,7 +472,7 @@ All three dialects are tested end to end through `prisma migrate deploy`: Postgr
 
 ### `migrationChangeSince(previous)` and `replayMigrationChanges(changes)`
 
-`migrationChangeSince(previous)` returns what turns `previous` into the current definition, as plain JSON to save with the migration:
+`migrationChangeSince(previous)` (on SQLite, `migrationChangeSince(previous, prismaMigrationSql?)`) returns what turns `previous` into the current definition, as plain JSON to save with the migration:
 
 ```json
 {
@@ -484,9 +485,13 @@ All three dialects are tested end to end through `prisma migrate deploy`: Postgr
 }
 ```
 
-Each object is listed whole when it was added or changed, and with `"declaration": null` when it was dropped. A declaration that renders the same SQL as before, such as a default spelled out, is no change. `extensions` lists the PostgreSQL extensions added (an extension is never dropped); MySQL and SQLite changes have none.
+Each object is listed whole when it was added or changed, and with `"declaration": null` when it was dropped. A declaration that renders the same SQL as before, such as a default spelled out, is no change. `extensions` lists the PostgreSQL extensions added (an extension is never dropped); MySQL and SQLite changes have none. The change is read from the copy the handle took when it was defined, the same copy its SQL comes from, so editing the definition object afterwards changes neither. A `previous` from another namespace or schema throws `invalidDefinition`.
 
-`replayMigrationChanges(changes)` folds saved changes, oldest first, into one definition. A later change to the same object wins. On PostgreSQL a check, an exclusion and an expression index of one table can hold the same generated name, so an object added under a name replaces one of another kind under it, as the database does. Two merged branches that each added a migration replay to both their objects; deleting an unapplied migration's folder removes its change, so the next migration writes its objects again.
+On SQLite, pass the Prisma SQL you gave `composeMigrationSql`. When Prisma rebuilds a table it drops every index on it, and `composeMigrationSql` creates the declared ones again; the change then lists the table under `rebuiltTables` and every declared object on it, so replay knows the rebuild removed any index another branch had added there.
+
+`replayMigrationChanges(changes)` folds saved changes, oldest first, into one definition. It matches objects by the names they hold in the database, under the same rules that refuse two objects of one name in a definition, not by where they are declared: two declarations can generate one name (`A_B.c` and `A.B_c` both make `ixddl_app_A_B_c`), and on MySQL and SQLite names ignore case. An added object replaces every object holding one of its names. A dropped one removes each holder its drop statement reaches: on PostgreSQL `DROP CONSTRAINT` takes a check or an exclusion of the name, and `DROP INDEX` only an index; a check and an expression index can share a name. A rebuilt SQLite table first loses all its indexes.
+
+Two merged branches that each added a migration replay to both their objects; deleting an unapplied migration's folder removes its change, so the next migration writes its objects again. Every change must come from this handle's namespace and schema (an omitted PostgreSQL schema is `public`), and the result is validated as a definition, so a hand-edited or corrupt file throws `invalidDefinition`.
 
 ### `dropManaged(conn)`
 

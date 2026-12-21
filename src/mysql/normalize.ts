@@ -1,4 +1,5 @@
 import { DdlError } from '../errors';
+import type { DdlNameClaim } from '../migrationChanges';
 import {
   assertIdentifier,
   assertNamespace,
@@ -14,6 +15,16 @@ import { type NormalizedCheck, normalizeCheckConstraints } from '../reconcile';
 import type { MysqlDdlDefinition } from './types';
 
 export const MYSQL_MAX_IDENTIFIER_BYTES = 64;
+
+/** The names a MySQL object holds, case-insensitively: a check's across the database, an index's on its table. */
+export const mysqlNameClaimsOf = (
+  field: string,
+  table: string,
+  objectName: string,
+): readonly DdlNameClaim[] =>
+  field === 'checkConstraints'
+    ? [{ scope: 'check', name: objectName.toLowerCase() }]
+    : [{ scope: `index:${table.toLowerCase()}`, name: objectName.toLowerCase() }];
 
 export type NormalizedMysqlExpressionIndex = {
   readonly kind: 'expressionIndex';
@@ -103,18 +114,17 @@ export const normalizeMysqlInput = (input: MysqlDdlDefinition): NormalizedMysqlS
     }
   }
 
-  assertUniqueObjectNames([
-    ...checks.map((c) => ({
-      scope: 'check',
-      name: c.objectName.toLowerCase(),
-      label: `check '${c.table}.${c.key}'`,
-    })),
-    ...expressionIndexes.map((idx) => ({
-      scope: `index:${idx.table.toLowerCase()}`,
-      name: idx.objectName.toLowerCase(),
-      label: `expressionIndex '${idx.table}.${idx.key}'`,
-    })),
-  ]);
+  assertUniqueObjectNames(
+    [
+      ...checks.map((c) => ['checkConstraints', 'check', c] as const),
+      ...expressionIndexes.map((idx) => ['expressionIndexes', 'expressionIndex', idx] as const),
+    ].flatMap(([field, kind, object]) =>
+      mysqlNameClaimsOf(field, object.table, object.objectName).map((claim) => ({
+        ...claim,
+        label: `${kind} '${object.table}.${object.key}'`,
+      })),
+    ),
+  );
 
   return Object.freeze({ namespace, schema, checks, expressionIndexes });
 };

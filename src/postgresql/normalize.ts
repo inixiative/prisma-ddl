@@ -1,4 +1,5 @@
 import { DdlError } from '../errors';
+import type { DdlNameClaim } from '../migrationChanges';
 import {
   assertIdentifier,
   assertNamespace,
@@ -19,6 +20,22 @@ import type {
 } from './types';
 
 export const POSTGRES_MAX_IDENTIFIER_BYTES = 63;
+
+/**
+ * The names a PostgreSQL object holds: a check's and an exclusion's constraint name on its table,
+ * and an index's or an exclusion's index name across the schema.
+ */
+export const postgresNameClaimsOf = (
+  field: string,
+  table: string,
+  objectName: string,
+): readonly DdlNameClaim[] => {
+  const constraint = { scope: `constraint:${table}`, name: objectName };
+  const relation = { scope: 'relation', name: objectName };
+  if (field === 'checkConstraints') return [constraint];
+  if (field === 'exclusionConstraints') return [constraint, relation];
+  return [relation];
+};
 
 export type NormalizedPostgresExpressionIndex = {
   readonly kind: 'expressionIndex';
@@ -223,28 +240,18 @@ export const normalizePostgresInput = (input: PostgresDdlDefinition): Normalized
     }
   }
 
-  assertUniqueObjectNames([
-    ...checks.map((c) => ({
-      scope: `constraint:${c.table}`,
-      name: c.objectName,
-      label: `check '${c.table}.${c.key}'`,
-    })),
-    ...exclusions.map((e) => ({
-      scope: `constraint:${e.table}`,
-      name: e.objectName,
-      label: `exclusion '${e.table}.${e.key}'`,
-    })),
-    ...exclusions.map((e) => ({
-      scope: 'relation',
-      name: e.objectName,
-      label: `exclusion '${e.table}.${e.key}'`,
-    })),
-    ...expressionIndexes.map((idx) => ({
-      scope: 'relation',
-      name: idx.objectName,
-      label: `expressionIndex '${idx.table}.${idx.key}'`,
-    })),
-  ]);
+  assertUniqueObjectNames(
+    [
+      ...checks.map((c) => ['checkConstraints', 'check', c] as const),
+      ...exclusions.map((e) => ['exclusionConstraints', 'exclusion', e] as const),
+      ...expressionIndexes.map((idx) => ['expressionIndexes', 'expressionIndex', idx] as const),
+    ].flatMap(([field, kind, object]) =>
+      postgresNameClaimsOf(field, object.table, object.objectName).map((claim) => ({
+        ...claim,
+        label: `${kind} '${object.table}.${object.key}'`,
+      })),
+    ),
+  );
 
   return Object.freeze({
     namespace,

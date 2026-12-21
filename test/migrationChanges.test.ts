@@ -176,3 +176,149 @@ describe('the same changes on MySQL and SQLite', () => {
     expect(sqlite('a', 'b', 'c').migrationSqlParts(merged)).toEqual(nothingToWrite);
   });
 });
+
+describe('replay follows the names objects hold in the database', () => {
+  test('a drop on one branch takes the object another branch moved to the same generated name', () => {
+    const index = { expression: 'lower("c")' };
+    const at = (table: string, key: string) =>
+      defineDdl({ namespace: 'app', tables: { [table]: { expressionIndexes: { [key]: index } } } });
+    const empty = defineDdl({ namespace: 'app' });
+    const base = at('A_B', 'c').migrationChangeSince(null);
+    const moved = at('A', 'B_c').migrationChangeSince(empty.replayMigrationChanges([base]));
+    const dropped = empty.migrationChangeSince(empty.replayMigrationChanges([base]));
+    // Applied in this order, the second branch's DROP INDEX removes the index the first one made.
+    const merged = empty.replayMigrationChanges([base, moved, dropped]);
+    expect(merged?.tables).toEqual({});
+    expect(at('A', 'B_c').migrationSqlParts(merged).after).toContain('ixddl_app_A_B_c');
+  });
+
+  test('MySQL matches names case-insensitively', () => {
+    const at = (key: string) =>
+      defineMysqlDdl({
+        namespace: 'app',
+        tables: { User: { expressionIndexes: { [key]: { expression: '(lower(`email`))' } } } },
+      });
+    const empty = defineMysqlDdl({ namespace: 'app' });
+    const base = at('email').migrationChangeSince(null);
+    const renamed = at('Email').migrationChangeSince(empty.replayMigrationChanges([base]));
+    const dropped = empty.migrationChangeSince(empty.replayMigrationChanges([base]));
+    expect(empty.replayMigrationChanges([base, renamed, dropped])?.tables).toEqual({});
+  });
+
+  test('a PostgreSQL check and expression index of one name are both kept', () => {
+    const both = define({
+      User: {
+        checkConstraints: checks('a'),
+        expressionIndexes: { a: { expression: 'lower("a")' } },
+      },
+    });
+    const replayed = both.replayMigrationChanges([both.migrationChangeSince(null)]);
+    expect(replayed?.tables).toEqual(both.definition.tables);
+  });
+});
+
+describe('a SQLite table Prisma rebuilt', () => {
+  const sqlite = (...names: string[]) =>
+    defineSqliteDdl({
+      namespace: 'test',
+      tables: {
+        User: {
+          expressionIndexes: Object.fromEntries(
+            names.map((name) => [name, { expression: `lower("${name}")` }]),
+          ),
+        },
+      },
+    });
+  const rebuildUser = 'DROP TABLE "User";\nALTER TABLE "new_User" RENAME TO "User";';
+
+  test('loses an index another branch added, and keeps the ones it created again', () => {
+    const first = sqlite('a').migrationChangeSince(null);
+    const base = sqlite().replayMigrationChanges([first]);
+    const addB = sqlite('a', 'b').migrationChangeSince(base);
+    const rebuild = sqlite('a').migrationChangeSince(base, rebuildUser);
+    expect(rebuild.rebuiltTables).toEqual(['user']);
+    expect(rebuild.objects.map(({ path }) => path[2])).toEqual(['a']);
+
+    const merged = sqlite().replayMigrationChanges([first, addB, rebuild]);
+    expect(Object.keys(merged?.tables?.User?.expressionIndexes ?? {})).toEqual(['a']);
+    expect(sqlite('a', 'b').migrationSqlParts(merged).after).toContain('ixddl_test_User_b');
+  });
+
+  test('records nothing extra without the Prisma SQL', () => {
+    const first = sqlite('a').migrationChangeSince(null);
+    const change = sqlite('a').migrationChangeSince(sqlite().replayMigrationChanges([first]));
+    expect(change).toEqual({ namespace: 'test', objects: [] });
+  });
+});
+
+describe('what a change is recorded from', () => {
+  test('the definition as it was when the handle was defined', () => {
+    const index = { expression: 'lower("email")' };
+    const ddl = defineDdl({
+      namespace: 'app',
+      tables: { User: { expressionIndexes: { e: index } } },
+    });
+    index.expression = 'upper("email")';
+    const change = ddl.migrationChangeSince(null);
+    expect(change.objects[0]?.declaration).toEqual({ expression: 'lower("email")' });
+    expect(ddl.migrationSqlParts(ddl.replayMigrationChanges([change]))).toEqual(nothingToWrite);
+
+    (change.objects[0]?.declaration as { expression: string }).expression = 'changed';
+    expect(ddl.migrationChangeSince(null).objects[0]?.declaration).toEqual({
+      expression: 'lower("email")',
+    });
+  });
+
+  test('a getter is read once, into the copy both the SQL and the change come from', () => {
+    class UserDdl {
+      get expressionIndexes() {
+        return { email: { expression: 'lower("email")' } };
+      }
+    }
+    const ddl = defineDdl({ namespace: 'app', tables: { User: new UserDdl() } });
+    const change = ddl.migrationChangeSince(defineDdl({ namespace: 'app' }).definition);
+    expect(ddl.migrationSqlParts(ddl.replayMigrationChanges([change]))).toEqual(nothingToWrite);
+  });
+
+  test('a long MySQL key compares under the handle’s own namespace', () => {
+    const ddl = defineMysqlDdl({
+      namespace: 'a',
+      tables: {
+        User: { expressionIndexes: { ['x'.repeat(975)]: { expression: '(lower(`e`))' } } },
+      },
+    });
+    expect(ddl.migrationChangeSince(ddl.definition).objects).toEqual([]);
+  });
+});
+
+describe('changes from somewhere else', () => {
+  const inSchema = (schema?: string) =>
+    defineDdl({
+      namespace: 'test',
+      ...(schema === undefined ? {} : { schema }),
+      tables: { T: { checkConstraints: checks('x') } },
+    });
+
+  test('a change from another schema or namespace is refused', () => {
+    const fromA = inSchema('a').migrationChangeSince(null);
+    expect(() => inSchema('b').replayMigrationChanges([fromA])).toThrow(/schema 'a'/);
+    expect(() => inSchema('b').migrationChangeSince(inSchema('a').definition)).toThrow(/schema/);
+    const other = defineDdl({ namespace: 'other' }).migrationChangeSince(null);
+    expect(() => inSchema().replayMigrationChanges([other])).toThrow(/namespace/);
+  });
+
+  test('an omitted PostgreSQL schema is public', () => {
+    const omitted = inSchema().migrationChangeSince(null);
+    expect(
+      inSchema('public').migrationSqlParts(inSchema('public').replayMigrationChanges([omitted])),
+    ).toEqual(nothingToWrite);
+  });
+
+  test('a saved declaration that is not one is refused', () => {
+    const broken = {
+      namespace: 'test',
+      objects: [{ path: ['T', 'expressionIndexes', 'x'], declaration: 42 }],
+    } as unknown as DdlMigrationChange;
+    expect(() => inSchema().replayMigrationChanges([broken])).toThrow();
+  });
+});

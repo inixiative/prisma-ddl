@@ -71,7 +71,7 @@ export type PostgresDdlHandle = {
   readonly namespace: string;
   readonly schema: string;
   readonly extensions: readonly string[];
-  /** The definition as plain JSON. Save it beside each migration to pass as the next one's `previous`. */
+  /** The definition as plain JSON, copied when the handle was defined. */
   readonly definition: PostgresDdlDefinition;
   /** Ensure all declared PostgreSQL extensions exist (idempotent pre-step before Prisma). */
   ensureExtensions(connection: SqlConnection): Promise<void>;

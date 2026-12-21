@@ -1,13 +1,14 @@
-import {
-  type DdlMigrationChange,
-  type MigrationChangeDialect,
-  migrationChangeSince,
-  replayMigrationChanges,
-} from '../migrationChanges';
+import { type MigrationChangeDialect, makeMigrationChangeMethods } from '../migrationChanges';
+import { managedObjectName } from '../naming';
 import { spliceDdlIntoSql } from '../prismaMigrations';
 import { makeVerifyOrThrow, previousSpecOf, renderSpecDelta } from '../reconcile';
 import type { MigrationSqlParts } from '../types';
-import { type NormalizedMysqlSpec, normalizeMysqlInput } from './normalize';
+import {
+  MYSQL_MAX_IDENTIFIER_BYTES,
+  mysqlNameClaimsOf,
+  type NormalizedMysqlSpec,
+  normalizeMysqlInput,
+} from './normalize';
 import {
   renderMysqlCheckAddSql,
   renderMysqlCheckDropSql,
@@ -67,15 +68,24 @@ const renderMysqlDelta = (
   };
 };
 
-// MySQL keeps checks and indexes under separate names, so no name is shared.
 const mysqlMigrationChanges: MigrationChangeDialect<MysqlDdlDefinition> = {
   define: (definition) => defineDdl(definition),
-  fieldsSharingName: () => [],
+  objectNameOf: (namespace, table, key) =>
+    managedObjectName(namespace, table, key, MYSQL_MAX_IDENTIFIER_BYTES),
+  claimsOf: mysqlNameClaimsOf,
+  dropFamilyOf: (field) => field,
 };
 
 /** Declare MySQL 8 DDL objects managed alongside Prisma (`checkConstraints`, `expressionIndexes`). */
 export const defineDdl = (input: MysqlDdlDefinition): MysqlDdlHandle => {
-  const spec = normalizeMysqlInput(input);
+  const definition = structuredClone(input);
+  const spec = normalizeMysqlInput(definition);
+  const migrationChanges = makeMigrationChangeMethods(
+    definition,
+    spec,
+    normalizeMysqlInput,
+    mysqlMigrationChanges,
+  );
   const verify = (connection: Parameters<MysqlDdlHandle['verify']>[0]) =>
     verifyMysqlDdl(connection, spec);
 
@@ -100,16 +110,14 @@ export const defineDdl = (input: MysqlDdlDefinition): MysqlDdlHandle => {
     dialect: 'mysql',
     namespace: spec.namespace,
     schema: spec.schema,
-    definition: structuredClone(input),
+    definition: structuredClone(definition),
     sync: (connection, options) => syncMysqlDdl(connection, spec, options),
     verify,
     verifyOrThrow: makeVerifyOrThrow(verify),
     dropManaged: (connection) => dropManagedMysqlDdl(connection, spec),
     migrationSqlParts,
     composeMigrationSql,
-    migrationChangeSince: (previous) =>
-      migrationChangeSince(previous, input, mysqlMigrationChanges),
-    replayMigrationChanges: (changes: readonly DdlMigrationChange[]) =>
-      replayMigrationChanges(changes, mysqlMigrationChanges),
+    migrationChangeSince: (previous) => migrationChanges.migrationChangeSince(previous),
+    replayMigrationChanges: migrationChanges.replayMigrationChanges,
   });
 };

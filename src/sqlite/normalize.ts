@@ -1,3 +1,4 @@
+import type { DdlNameClaim } from '../migrationChanges';
 import {
   assertIdentifier,
   assertNamespace,
@@ -11,6 +12,13 @@ import {
 import type { SqliteDdlDefinition } from './types';
 
 export const SQLITE_MAX_IDENTIFIER_BYTES = 128;
+
+/** The name a SQLite index holds, case-insensitively, across the database. */
+export const sqliteNameClaimsOf = (
+  _field: string,
+  _table: string,
+  objectName: string,
+): readonly DdlNameClaim[] => [{ scope: 'index', name: objectName.toLowerCase() }];
 
 export type NormalizedSqliteExpressionIndex = {
   readonly kind: 'expressionIndex';
@@ -90,13 +98,14 @@ export const normalizeSqliteInput = (input: SqliteDdlDefinition): NormalizedSqli
     }
   }
 
-  assertUniqueObjectNames([
-    ...expressionIndexes.map((idx) => ({
-      scope: 'index',
-      name: idx.objectName.toLowerCase(),
-      label: `expressionIndex '${idx.table}.${idx.key}'`,
-    })),
-  ]);
+  assertUniqueObjectNames(
+    expressionIndexes.flatMap((idx) =>
+      sqliteNameClaimsOf('expressionIndexes', idx.table, idx.objectName).map((claim) => ({
+        ...claim,
+        label: `expressionIndex '${idx.table}.${idx.key}'`,
+      })),
+    ),
+  );
 
   return Object.freeze({ namespace, expressionIndexes });
 };

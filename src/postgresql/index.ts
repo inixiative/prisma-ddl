@@ -1,17 +1,17 @@
 import { engineGlobals } from '@inixiative/globals';
 import '../engineGlobals';
-import {
-  type DdlMigrationChange,
-  type MigrationChangeDialect,
-  migrationChangeSince,
-  replayMigrationChanges,
-} from '../migrationChanges';
-import { assertNoUnknownKeys, managedPrefix } from '../naming';
+import { type MigrationChangeDialect, makeMigrationChangeMethods } from '../migrationChanges';
+import { assertNoUnknownKeys, managedObjectName, managedPrefix } from '../naming';
 import { prepareConcurrentMigrationSql, spliceDdlIntoSql } from '../prismaMigrations';
 import { makeVerifyOrThrow, previousSpecOf, renderSpecDelta } from '../reconcile';
 import type { MigrationSqlParts } from '../types';
 import { prebuildPostgresConcurrentPrismaIndexes } from './concurrent';
-import { type NormalizedPostgresSpec, normalizePostgresInput } from './normalize';
+import {
+  type NormalizedPostgresSpec,
+  normalizePostgresInput,
+  POSTGRES_MAX_IDENTIFIER_BYTES,
+  postgresNameClaimsOf,
+} from './normalize';
 import {
   renderPostgresCheckAddSql,
   renderPostgresConstraintDropSql,
@@ -62,19 +62,13 @@ export type {
 
 const POSTGRES_COMPOSE_OPTION_KEYS = new Set(['concurrentIndexes']);
 
-/**
- * PostgreSQL gives an exclusion one name with a check and with an index of its table, and
- * `DROP CONSTRAINT` takes whichever constraint has the name.
- */
-const postgresFieldsSharingName = (field: string, dropped: boolean): readonly string[] => {
-  if (field === 'expressionIndexes') return dropped ? [] : ['exclusionConstraints'];
-  if (field === 'checkConstraints') return ['exclusionConstraints'];
-  return dropped ? ['checkConstraints'] : ['checkConstraints', 'expressionIndexes'];
-};
-
 const postgresMigrationChanges: MigrationChangeDialect<PostgresDdlDefinition> = {
   define: (definition) => defineDdl(definition),
-  fieldsSharingName: postgresFieldsSharingName,
+  objectNameOf: (namespace, table, key) =>
+    managedObjectName(namespace, table, key, POSTGRES_MAX_IDENTIFIER_BYTES),
+  claimsOf: postgresNameClaimsOf,
+  // `DROP CONSTRAINT` takes a check or an exclusion of the name; `DROP INDEX` only an index.
+  dropFamilyOf: (field) => (field === 'expressionIndexes' ? 'index' : 'constraint'),
 };
 
 const renderPostgresDelta = (
@@ -122,7 +116,14 @@ const renderPostgresDelta = (
 
 /** Declare PostgreSQL DDL objects managed alongside Prisma (`extensions`, `checkConstraints`, `expressionIndexes`, `exclusionConstraints`). */
 export const defineDdl = (input: PostgresDdlDefinition): PostgresDdlHandle => {
-  const spec = normalizePostgresInput(input);
+  const definition = structuredClone(input);
+  const spec = normalizePostgresInput(definition);
+  const migrationChanges = makeMigrationChangeMethods(
+    definition,
+    spec,
+    normalizePostgresInput,
+    postgresMigrationChanges,
+  );
   const verify = (connection: Parameters<PostgresDdlHandle['verify']>[0]) =>
     verifyPostgresDdl(connection, spec);
 
@@ -168,7 +169,7 @@ export const defineDdl = (input: PostgresDdlDefinition): PostgresDdlHandle => {
     namespace: spec.namespace,
     schema: spec.schema,
     extensions: spec.extensions,
-    definition: structuredClone(input),
+    definition: structuredClone(definition),
     ensureExtensions: (connection) => ensurePostgresExtensions(connection, spec),
     sync: (connection, options) => syncPostgresDdl(connection, spec, options),
     verify,
@@ -178,9 +179,7 @@ export const defineDdl = (input: PostgresDdlDefinition): PostgresDdlHandle => {
       prebuildPostgresConcurrentPrismaIndexes(connection, spec, pendingMigrationSqls),
     migrationSqlParts,
     composeMigrationSql,
-    migrationChangeSince: (previous) =>
-      migrationChangeSince(previous, input, postgresMigrationChanges),
-    replayMigrationChanges: (changes: readonly DdlMigrationChange[]) =>
-      replayMigrationChanges(changes, postgresMigrationChanges),
+    migrationChangeSince: (previous) => migrationChanges.migrationChangeSince(previous),
+    replayMigrationChanges: migrationChanges.replayMigrationChanges,
   });
 };
