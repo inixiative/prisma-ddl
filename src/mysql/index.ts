@@ -87,7 +87,9 @@ const mysqlMigrationChanges: MigrationChangeDialect<MysqlDdlDefinition> = {
   // refuses to drop a column a functional index uses. It has no IF EXISTS to make a rebuild safe
   // after a merge, so composeMigrationSql refuses a migration that would lose a declared check.
   recreatesAfterPrismaDrops: false,
-  usesColumn: (declaration, column) => declarationUsesColumn(declaration, column, 'mysql'),
+  // MySQL refuses to drop a column a functional index uses, so only a check is ever lost with one.
+  usesColumn: (field, declaration, column) =>
+    field === 'checkConstraints' && declarationUsesColumn(declaration, column, 'mysql'),
 };
 
 /** Declare MySQL 8 DDL objects managed alongside Prisma (`checkConstraints`, `expressionIndexes`). */
@@ -116,7 +118,18 @@ export const defineDdl = (input: MysqlDdlDefinition): MysqlDdlHandle => {
     previous: MysqlDdlDefinition | null,
     prismaMigrationSql = '',
   ): string => {
-    const { droppedColumns } = extractTableChanges(prismaMigrationSql, 'mysql', spec.schema);
+    const { dropped, droppedColumns } = extractTableChanges(
+      prismaMigrationSql,
+      'mysql',
+      spec.schema,
+    );
+    for (const object of [...spec.checks, ...spec.expressionIndexes]) {
+      if (!dropped.has(object.table)) continue;
+      throw new DdlError(
+        'invalidDefinition',
+        `MySQL drops '${object.table}.${object.key}' with its table; remove it in this migration's definition and add it again in the next`,
+      );
+    }
     for (const check of spec.checks) {
       const column = [...(droppedColumns.get(check.table) ?? [])].find((name) =>
         declarationUsesColumn(

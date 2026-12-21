@@ -80,7 +80,8 @@ const postgresMigrationChanges: MigrationChangeDialect<PostgresDdlDefinition> = 
   tableKeyOf: (table) => table,
   tableChangesOf: (sql, schema) => extractTableChanges(sql, 'postgresql', schema),
   recreatesAfterPrismaDrops: true,
-  usesColumn: (declaration, column) => declarationUsesColumn(declaration, column, 'postgresql'),
+  usesColumn: (_field, declaration, column) =>
+    declarationUsesColumn(declaration, column, 'postgresql'),
 };
 
 /** Whether Prisma's SQL removed the declared object at `table`, `field`, `key`. */

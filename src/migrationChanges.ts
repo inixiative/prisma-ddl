@@ -83,8 +83,8 @@ export type MigrationChangeDialect<Definition extends DefinitionShape> = {
    * use a dropped column, again after Prisma's SQL (PostgreSQL, SQLite).
    */
   readonly recreatesAfterPrismaDrops: boolean;
-  /** Whether a declaration's SQL names a column, as the database reads it. */
-  readonly usesColumn: (declaration: unknown, column: string) => boolean;
+  /** Whether the database drops a `field` object with `column`, judged from its declaration's SQL. */
+  readonly usesColumn: (field: string, declaration: unknown, column: string) => boolean;
 };
 
 const pathKey = (path: DdlMigrationChangePath): string => JSON.stringify(path);
@@ -154,7 +154,7 @@ export const replayMigrationChanges = <Definition extends DefinitionShape>(
     for (const [key, { path, declaration }] of held) {
       const table = dialect.tableKeyOf(path[0]);
       const usesDropped = (droppedColumns.get(table) ?? []).some((column) =>
-        dialect.usesColumn(declaration, column),
+        dialect.usesColumn(path[1], declaration, column),
       );
       if (cleared.has(table) || usesDropped) held.delete(key);
     }
@@ -241,12 +241,12 @@ export const migrationChangeSince = <Definition extends DefinitionShape>(
   const droppedColumnsByKey = new Map(
     [...droppedColumns].map(([table, columns]) => [dialect.tableKeyOf(table), [...columns]]),
   );
-  const recreated = ({ path: [table], declaration }: DdlMigrationChangeObject) => {
+  const recreated = ({ path: [table, field], declaration }: DdlMigrationChangeObject) => {
     if (!dialect.recreatesAfterPrismaDrops) return false;
     const key = dialect.tableKeyOf(table);
     if (clearedKeys.has(key)) return true;
     return (droppedColumnsByKey.get(key) ?? []).some((column) =>
-      dialect.usesColumn(declaration, column),
+      dialect.usesColumn(field, declaration, column),
     );
   };
   const droppedColumnLists = [...droppedColumns].map(([table, columns]) => [

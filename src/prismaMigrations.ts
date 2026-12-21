@@ -318,8 +318,9 @@ const tableEventsOf = (statement: string, mysql: boolean, trivia: RegExp): Table
  * What a Prisma migration does to tables in one schema, by the name each table had before the
  * migration. `dropped` also holds the name a table had when dropped, so a table created and dropped
  * in one migration counts. `renamed` holds tables renamed away and not then dropped.
- * `droppedColumns` holds, per table, the columns dropped from it, by the name each had before the
- * migration, following column renames in order.
+ * `droppedColumns` holds, per table, the columns dropped or renamed away, by the name each had
+ * before the migration, following column renames in order: either way, objects naming it no longer
+ * hold the column now under that name.
  */
 export type PrismaTableChanges = {
   readonly dropped: ReadonlySet<string>;
@@ -390,6 +391,12 @@ export const extractTableChanges = (
       renamed.delete(originalName(table));
     }
   }
+  // A column renamed away and kept takes its checks and indexes with it, as a dropped one does.
+  for (const [table, columnsBefore] of originalColumnsOf)
+    for (const [column, original] of columnsBefore) {
+      if (column === original) continue;
+      droppedColumns.set(table, (droppedColumns.get(table) ?? new Set<string>()).add(original));
+    }
   return { dropped, renamed, droppedColumns };
 };
 

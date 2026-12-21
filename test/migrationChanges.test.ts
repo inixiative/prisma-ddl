@@ -713,6 +713,33 @@ describe('a column Prisma drops', () => {
       });
   });
 
+  test('on MySQL forgets only checks, and refuses to lose a dropped table’s objects', () => {
+    const invoice = defineMysqlDdl({
+      namespace: 'app',
+      tables: {
+        Invoice: {
+          checkConstraints: { positive: '`amount` > 0' },
+          expressionIndexes: { bodyLength: { expression: '(LENGTH(`body`))' } },
+        },
+      },
+    });
+    const replace = [
+      'CREATE TABLE Invoice_new (amount BIGINT, body TEXT);',
+      'INSERT INTO Invoice_new SELECT amount, body FROM Invoice;',
+      'RENAME TABLE Invoice TO Invoice_old, Invoice_new TO Invoice;',
+      'DROP TABLE Invoice_old;',
+    ].join('\n');
+    expect(() => invoice.composeMigrationSql(invoice.definition, replace)).toThrow(
+      /MySQL drops 'Invoice\.(positive|bodyLength)' with its table/,
+    );
+    const empty = defineMysqlDdl({ namespace: 'app' });
+    const replayed = empty.replayMigrationChanges([
+      invoice.migrationChangeSince(null),
+      empty.migrationChangeSince(null, 'ALTER TABLE `Invoice` DROP COLUMN `body`;'),
+    ]);
+    expect(Object.keys(replayed?.tables?.Invoice?.expressionIndexes ?? {})).toEqual(['bodyLength']);
+  });
+
   test('a string literal, a comment or another quoted name is not a use', () => {
     const contact = (checks: Record<string, string>) =>
       defineDdl({ namespace: 'app', tables: { Contact: { checkConstraints: checks } } });
@@ -801,7 +828,18 @@ describe('a column Prisma drops', () => {
     expect(amount.composeMigrationSql(amount.definition, swap)).toContain('ADD CONSTRAINT');
     expect(
       amount.migrationChangeSince(amount.definition, 'ALTER TABLE "Invoice" RENAME "a" TO "b";'),
-    ).toEqual({ namespace: 'app', objects: [] });
+    ).toEqual({ namespace: 'app', droppedColumns: { Invoice: ['a'] }, objects: [] });
+
+    // Staged: the old column is kept for a later migration; the check went with it.
+    const staged = swap.split('\n').slice(0, 3).join('\n');
+    expect(amount.migrationChangeSince(amount.definition, staged).droppedColumns).toEqual({
+      Invoice: ['amount'],
+    });
+    const composed = amount.composeMigrationSql(amount.definition, staged);
+    expect(composed.indexOf('DROP CONSTRAINT IF EXISTS')).toBeLessThan(
+      composed.indexOf('RENAME COLUMN'),
+    );
+    expect(composed.lastIndexOf('ADD CONSTRAINT')).toBeGreaterThan(composed.indexOf('ADD COLUMN'));
   });
 });
 
