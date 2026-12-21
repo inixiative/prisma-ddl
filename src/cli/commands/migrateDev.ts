@@ -1,0 +1,115 @@
+import { readFileSync, rmSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { isMissingDatabaseError, withConnection } from '../connect';
+import type { DdlHandle } from '../loadDdlHandle';
+import {
+  DDL_CHANGE_FILE,
+  migratedDefinition,
+  migrationNames,
+  migrationSqlPath,
+  recordedMigrationNames,
+  writeMigrationWithDdl,
+} from '../migrations';
+import { type ParsedCommand, prismaFlags } from '../parseCommand';
+import type { PrismaProject } from '../project';
+import { say, verifyManagedDdl } from '../report';
+import { runPrisma, runPrismaForOutput } from '../runPrisma';
+
+const DIFF_EMPTY = 0;
+const DIFF_NOT_EMPTY = 2;
+
+const hasNoStatements = (sql: string): boolean => !sql.replace(/--.*$/gm, '').trim();
+
+const hasDdlToWrite = (handle: DdlHandle, project: PrismaProject): boolean => {
+  const { before, after } = handle.migrationSqlParts(
+    migratedDefinition(handle, project.migrationsDir),
+  );
+  return Boolean(before || after);
+};
+
+/** Migrations on disk the database has not recorded; `null` when the database does not exist yet. */
+const pendingMigrations = async (project: PrismaProject, handle: DdlHandle) => {
+  try {
+    const recorded = await withConnection(project, handle.dialect, (connection) =>
+      recordedMigrationNames(connection, handle.dialect, project.databaseUrl),
+    );
+    return migrationNames(project.migrationsDir).filter((name) => !recorded.includes(name));
+  } catch (error) {
+    if (isMissingDatabaseError(error)) return null;
+    throw error;
+  }
+};
+
+const verify = (project: PrismaProject, handle: DdlHandle) =>
+  withConnection(project, handle.dialect, (connection) => verifyManagedDdl(handle, connection));
+
+/**
+ * `prisma migrate dev`, with every new migration written through prisma-ddl. Prisma creates it with
+ * `--create-only`; the managed DDL that changed is added and the change saved beside it, then it
+ * stops so a person can read the SQL. The next run applies it.
+ */
+export const migrateDev = async (
+  project: PrismaProject,
+  handle: DdlHandle,
+  { values }: ParsedCommand,
+): Promise<number> => {
+  const createOnly = values['create-only'] === true;
+  const projectFlags = prismaFlags(values, ['name', 'create-only']);
+
+  if (!createOnly) {
+    const pending = await pendingMigrations(project, handle);
+    if (pending?.length) {
+      const code = runPrisma(project, ['migrate', 'deploy', ...projectFlags]);
+      if (code !== 0) return code;
+    }
+    if (pending !== null) {
+      const diff = runPrismaForOutput(project, [
+        'migrate',
+        'diff',
+        '--from-config-datasource',
+        '--to-schema',
+        project.schemaPath,
+        '--exit-code',
+        ...prismaFlags(values, ['name', 'create-only', 'schema']),
+      ]);
+      if (diff.code !== DIFF_EMPTY && diff.code !== DIFF_NOT_EMPTY) return diff.code;
+      if (diff.code === DIFF_EMPTY && !hasDdlToWrite(handle, project)) {
+        say('already in sync: no schema or managed DDL change to migrate.');
+        return verify(project, handle);
+      }
+    }
+  }
+
+  const existing = migrationNames(project.migrationsDir);
+  const code = runPrisma(project, [
+    'migrate',
+    'dev',
+    '--create-only',
+    ...prismaFlags(values, ['create-only']),
+  ]);
+  if (code !== 0) return code;
+  const created = migrationNames(project.migrationsDir).find((name) => !existing.includes(name));
+  if (!created) return createOnly ? 0 : verify(project, handle);
+
+  const sqlPath = migrationSqlPath(project.migrationsDir, created);
+  const prismaSql = readFileSync(sqlPath, 'utf8');
+  const previous = migratedDefinition(handle, project.migrationsDir, created);
+  const { before, after } = handle.migrationSqlParts(previous);
+  if (!createOnly && hasNoStatements(prismaSql) && !before && !after) {
+    rmSync(join(project.migrationsDir, created), { recursive: true });
+    say(`nothing to migrate; removed the empty ${created}.`);
+    return verify(project, handle);
+  }
+
+  writeMigrationWithDdl(
+    handle,
+    sqlPath,
+    previous,
+    prismaSql,
+    join(project.migrationsDir, created, DDL_CHANGE_FILE),
+  );
+  say(
+    `wrote ${relative(project.cwd, sqlPath)} with the managed DDL. Read it, then run \`prisma-ddl migrate dev\` to apply it.`,
+  );
+  return 0;
+};

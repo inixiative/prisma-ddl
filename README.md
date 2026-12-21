@@ -2,7 +2,8 @@
 
 Declarative SQL DDL for the parts of a Prisma 7 database that `schema.prisma` cannot express: **extensions**, **check constraints**, **expression indexes**, and **exclusion constraints**. You declare them once in TypeScript; the library creates, verifies, repairs, and removes them on a live database (`db push` workflow) and writes them into Prisma migration files (`migrate` workflow).
 
-- One peer dependency, [`@inixiative/globals`](https://www.npmjs.com/package/@inixiative/globals), which holds the two engine settings.
+- A `prisma-ddl` command that runs Prisma's `db push`, `migrate dev`, `migrate deploy`, `migrate status` and `migrate diff` with the managed DDL, so setup is one config file and one word in your scripts.
+- Peer dependencies: [`@inixiative/globals`](https://www.npmjs.com/package/@inixiative/globals), which holds the two engine settings, and `prisma` for the command.
 - One entry point per dialect: `@inixiative/prisma-ddl/postgresql`, `/mysql`, `/sqlite`. A feature a dialect does not support is a type error and a runtime `DdlError`.
 - The library only touches objects it owns. Every object it creates carries a generated name (`ixddl_<namespace>_…`) and, where the database allows it, an ownership marker. Anything else in the database is left alone.
 
@@ -10,8 +11,8 @@ Declarative SQL DDL for the parts of a Prisma 7 database that `schema.prisma` ca
 
 - [Why it exists](#why-it-exists)
 - [Quick start](#quick-start)
-  - [Development and tests: `db push`](#development-and-tests-db-push)
-  - [Launched apps: `migrate`](#launched-apps-migrate)
+  - [Commands](#commands)
+  - [Without the command](#without-the-command)
 - [Dialect support at a glance](#dialect-support-at-a-glance)
 - [Engine settings (PostgreSQL)](#engine-settings-postgresql)
 - [Appendix A: Object catalog](#appendix-a-object-catalog)
@@ -42,11 +43,16 @@ Rule of thumb: **if `schema.prisma` can express it, declare it there.** Plain-co
 
 ## Quick start
 
+**1. Declare the DDL** in `prisma-ddl.config.ts`, beside `prisma.config.ts`. It default-exports one handle:
+
 ```ts
-// db/ddl.ts
+// prisma-ddl.config.ts
+import { engineGlobals } from '@inixiative/globals';
 import { defineDdl } from '@inixiative/prisma-ddl/postgresql';
 
-export const ddl = defineDdl({
+engineGlobals.set('prismaDdl.concurrentIndexes', true); // optional, PostgreSQL
+
+export default defineDdl({
   namespace: 'app',
   extensions: ['pg_trgm', 'btree_gist'],
   tables: {
@@ -70,45 +76,52 @@ export const ddl = defineDdl({
 });
 ```
 
-`conn` below is a [`SqlConnection`](#appendix-f-sqlconnection-adapters): an object with `query(sql)` and `execute(sql)`.
+**2. Run `prisma-ddl` where you ran `prisma`,** for the commands that change the database:
 
-### Development and tests: `db push`
-
-```ts
-await ddl.ensureExtensions(conn); // CREATE EXTENSION IF NOT EXISTS … (so Prisma-native gin_trgm_ops indexes work)
-// run: prisma db push
-await ddl.sync(conn);             // create / repair managed objects
-await ddl.verifyOrThrow(conn);    // throw DdlError('verificationFailed') on any diagnostic
+```jsonc
+// package.json
+"scripts": {
+  "db:push":    "prisma-ddl db push",
+  "db:migrate": "prisma-ddl migrate dev",
+  "db:deploy":  "prisma-ddl migrate deploy"
+}
 ```
 
-Re-running `prisma db push` keeps every managed object, and `prisma migrate diff --exit-code` reports no drift (PostgreSQL integration test).
+That is the whole setup. The command runs your project's own Prisma CLI, with Prisma's flags, on the database `prisma.config.ts` names, and connects with the driver your project already has (`pg`, `mysql2`; SQLite through `bun:sqlite`, `node:sqlite` or `better-sqlite3`). `prisma` is a peer dependency.
 
-### Launched apps: `migrate`
+### Commands
+
+| Command | Prisma runs | prisma-ddl adds |
+| --- | --- | --- |
+| `prisma-ddl db push` | `prisma db push` | Before: (PostgreSQL) creates the database if it is missing and installs the extensions, so a `gin_trgm_ops` index in `schema.prisma` can build. After: `sync` (replacing changed objects and dropping removed ones), then `verify`. |
+| `prisma-ddl migrate dev` | `prisma migrate dev --create-only` | Writes the managed DDL that changed into the new migration and saves the change as `ddl.change.json` beside it, then stops so you can read the SQL. The next run applies pending migrations, verifies, and creates the next migration only if the schema or the DDL changed since; it never asks for a name for a migration it would throw away. `--create-only` only creates. |
+| `prisma-ddl migrate deploy` | `prisma migrate deploy` | Before, on a database that already has migrations: builds the pending migrations' new indexes on existing tables `CONCURRENTLY` (PostgreSQL with `concurrentIndexes`). After: `verify`. |
+| `prisma-ddl migrate status` | `prisma migrate status` | Also checks every managed object, and fails on one that is missing, drifted or orphaned. |
+| `prisma-ddl migrate diff` | `prisma migrate diff` | From `--from-empty` or `--from-migrations` to `--to-schema`: the managed DDL in the summary, or spliced into the `--script`. `-o <folder>/migration.sql` also saves that folder's `ddl.change.json`. `--exit-code` counts a DDL change as a difference. |
+
+Each command takes Prisma's own flags for it (`--config`, `--schema`, `--name`, `--create-only`, `--accept-data-loss`, the `--from-…`/`--to-…` inputs, `--script`, `-o`, `--exit-code`), plus one of its own: `--ddl <path>` for a config other than `prisma-ddl.config.ts`. A flag the command does not know is refused, never passed on. Two Prisma flags are refused on purpose: `--url`, because Prisma and the DDL must work on the same database (set `datasource.url` in `prisma.config.ts`), and `--force-reset`, which drops the extensions installed before Prisma runs. Every other command (`generate`, `studio`, `migrate reset`, `migrate resolve`, …) does not touch the managed DDL: run it with `prisma`.
+
+**Baselining** an existing database is Prisma's recipe with the first step through `prisma-ddl`:
+
+```sh
+prisma-ddl migrate diff --from-empty --to-schema prisma/schema.prisma --script -o prisma/migrations/0_init/migration.sql
+prisma migrate resolve --applied 0_init
+```
+
+Commit `ddl.change.json` with each migration. Replaying them in order gives the managed DDL the migrations produce together, which stays right when two branches that each added a migration merge, and when an unapplied migration is deleted (its change goes with its folder).
+
+### Without the command
+
+Every step the command takes is a handle method (see [Appendix B](#appendix-b-operations)), for a tool of your own:
 
 ```ts
-// The existing migration folders, oldest first (Prisma's order), not counting the one being written.
-// Each keeps the change it made in ddl.change.json.
-const saved = existingMigrationNames.map((name) =>
-  JSON.parse(readFileSync(`prisma/migrations/${name}/ddl.change.json`, 'utf8')),
-);
-
-// What the migrations so far produce together (null before the first one).
-const previous = ddl.replayMigrationChanges(saved);
-
-// Prisma's SQL for the new migration, with the managed DDL that changed spliced in.
-//   prisma migrate dev --create-only  (or prisma migrate diff --script for a baseline)
-const folder = `prisma/migrations/${newMigrationName}`;
+const previous = ddl.replayMigrationChanges(savedChanges); // each earlier folder's ddl.change.json
 writeFileSync(`${folder}/migration.sql`, ddl.composeMigrationSql(previous, prismaMigrationSql));
-writeFileSync(
-  `${folder}/ddl.change.json`,
-  JSON.stringify(ddl.migrationChangeSince(previous, prismaMigrationSql), null, 2),
-);
-
-// then: prisma migrate deploy
-await ddl.verifyOrThrow(conn);
+writeFileSync(`${folder}/ddl.change.json`, JSON.stringify(ddl.migrationChangeSince(previous, prismaMigrationSql)));
+await ddl.verifyOrThrow(conn); // after prisma migrate deploy
 ```
 
-`composeMigrationSql` puts extensions and drops of removed or changed objects **before** Prisma's SQL, and creates **after** it. It works out what changed from `previous`, which must describe what the migrations produce together. Every migration folder needs its `ddl.change.json`; leave the new folder out of `saved`, or its own change is replayed and nothing is written. Saving each migration's own change, rather than the whole definition, keeps `previous` right when two branches that each added a migration merge, and when an unapplied migration is deleted: its change goes with its folder. Commit `ddl.change.json` with the migration. `migrationSqlParts(previous)` is empty on both sides when a change needs no migration.
+`conn` is a [`SqlConnection`](#appendix-f-sqlconnection-adapters): an object with `query(sql)` and `execute(sql)`.
 
 ## Dialect support at a glance
 

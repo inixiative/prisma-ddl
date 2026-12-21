@@ -4,6 +4,9 @@
   "workspaces": {
     "": {
       "name": "@inixiative/prisma-ddl",
+      "dependencies": {
+        "jiti": "^2.7.0",
+      },
       "devDependencies": {
         "@biomejs/biome": "2.5.2",
         "@inixiative/config": "^0.5.296",
@@ -21,7 +24,11 @@
       },
       "peerDependencies": {
         "@inixiative/globals": "^0.1.0",
+        "prisma": ">=7.0.0 <8.0.0",
       },
+      "optionalPeers": [
+        "prisma",
+      ],
     },
   },
   "packages": {
