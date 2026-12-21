@@ -1,3 +1,9 @@
+import {
+  type DdlMigrationChange,
+  type MigrationChangeDialect,
+  migrationChangeSince,
+  replayMigrationChanges,
+} from '../migrationChanges';
 import { extractRebuiltSqliteTables, spliceDdlIntoSql } from '../prismaMigrations';
 import { makeVerifyOrThrow, previousSpecOf, renderSpecDelta } from '../reconcile';
 import type { MigrationSqlParts } from '../types';
@@ -7,6 +13,11 @@ import { renderSqliteExpressionIndexCreateSql, renderSqliteIndexDropSql } from '
 import type { SqliteDdlDefinition, SqliteDdlHandle } from './types';
 
 export { DdlError, type DdlErrorCode } from '../errors';
+export type {
+  DdlMigrationChange,
+  DdlMigrationChangeObject,
+  DdlMigrationChangePath,
+} from '../migrationChanges';
 export type {
   DdlDiagnostic,
   DdlDiagnosticCode,
@@ -38,6 +49,12 @@ const renderSqliteDelta = (
     renderCreate: (i) => [renderSqliteExpressionIndexCreateSql(i)],
     rebuiltTables,
   });
+};
+
+// SQLite manages only indexes under separate names, so no name is shared.
+const sqliteMigrationChanges: MigrationChangeDialect<SqliteDdlDefinition> = {
+  define: (definition) => defineDdl(definition),
+  fieldsSharingName: () => [],
 };
 
 /** Declare SQLite DDL objects managed alongside Prisma (`expressionIndexes`). */
@@ -79,5 +96,9 @@ export const defineDdl = (input: SqliteDdlDefinition): SqliteDdlHandle => {
     dropManaged: (connection) => dropManagedSqliteDdl(connection, spec),
     migrationSqlParts,
     composeMigrationSql,
+    migrationChangeSince: (previous) =>
+      migrationChangeSince(previous, input, sqliteMigrationChanges),
+    replayMigrationChanges: (changes: readonly DdlMigrationChange[]) =>
+      replayMigrationChanges(changes, sqliteMigrationChanges),
   });
 };

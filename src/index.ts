@@ -1,5 +1,10 @@
 export type { PrismaDdlEngineGlobals } from './engineGlobals';
 export { DdlError, type DdlErrorCode } from './errors';
+export type {
+  DdlMigrationChange,
+  DdlMigrationChangeObject,
+  DdlMigrationChangePath,
+} from './migrationChanges';
 export {
   defineDdl as defineMysqlDdl,
   type MysqlDdlDefinition,

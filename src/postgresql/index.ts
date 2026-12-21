@@ -1,5 +1,11 @@
 import { engineGlobals } from '@inixiative/globals';
 import '../engineGlobals';
+import {
+  type DdlMigrationChange,
+  type MigrationChangeDialect,
+  migrationChangeSince,
+  replayMigrationChanges,
+} from '../migrationChanges';
 import { assertNoUnknownKeys, managedPrefix } from '../naming';
 import { prepareConcurrentMigrationSql, spliceDdlIntoSql } from '../prismaMigrations';
 import { makeVerifyOrThrow, previousSpecOf, renderSpecDelta } from '../reconcile';
@@ -26,6 +32,11 @@ import { verifyPostgresDdl } from './verify';
 
 export type { PrismaDdlEngineGlobals } from '../engineGlobals';
 export { DdlError, type DdlErrorCode } from '../errors';
+export type {
+  DdlMigrationChange,
+  DdlMigrationChangeObject,
+  DdlMigrationChangePath,
+} from '../migrationChanges';
 export { prepareConcurrentMigrationSql } from '../prismaMigrations';
 export type {
   DdlDiagnostic,
@@ -50,6 +61,21 @@ export type {
 } from './types';
 
 const POSTGRES_COMPOSE_OPTION_KEYS = new Set(['concurrentIndexes']);
+
+/**
+ * PostgreSQL gives an exclusion one name with a check and with an index of its table, and
+ * `DROP CONSTRAINT` takes whichever constraint has the name.
+ */
+const postgresFieldsSharingName = (field: string, dropped: boolean): readonly string[] => {
+  if (field === 'expressionIndexes') return dropped ? [] : ['exclusionConstraints'];
+  if (field === 'checkConstraints') return ['exclusionConstraints'];
+  return dropped ? ['checkConstraints'] : ['checkConstraints', 'expressionIndexes'];
+};
+
+const postgresMigrationChanges: MigrationChangeDialect<PostgresDdlDefinition> = {
+  define: (definition) => defineDdl(definition),
+  fieldsSharingName: postgresFieldsSharingName,
+};
 
 const renderPostgresDelta = (
   spec: NormalizedPostgresSpec,
@@ -152,5 +178,9 @@ export const defineDdl = (input: PostgresDdlDefinition): PostgresDdlHandle => {
       prebuildPostgresConcurrentPrismaIndexes(connection, spec, pendingMigrationSqls),
     migrationSqlParts,
     composeMigrationSql,
+    migrationChangeSince: (previous) =>
+      migrationChangeSince(previous, input, postgresMigrationChanges),
+    replayMigrationChanges: (changes: readonly DdlMigrationChange[]) =>
+      replayMigrationChanges(changes, postgresMigrationChanges),
   });
 };

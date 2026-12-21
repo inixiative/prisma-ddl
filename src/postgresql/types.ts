@@ -1,3 +1,4 @@
+import type { DdlMigrationChange } from '../migrationChanges';
 import type {
   MigrationSqlParts,
   SqlConnection,
@@ -101,4 +102,15 @@ export type PostgresDdlHandle = {
     prismaMigrationSql?: string,
     options?: PostgresComposeMigrationOptions,
   ): string;
+  /**
+   * What turns `previous` into this definition, as plain JSON to save in the migration's folder.
+   * A declaration that renders the same SQL is no change.
+   */
+  migrationChangeSince(previous: PostgresDdlDefinition | null): DdlMigrationChange;
+  /**
+   * The definition the saved `changes` produce together, oldest first (`null` when there are none).
+   * Pass it as `previous` to `migrationSqlParts` or `composeMigrationSql`; it stays right when
+   * branches merge and when an unapplied migration is deleted.
+   */
+  replayMigrationChanges(changes: readonly DdlMigrationChange[]): PostgresDdlDefinition | null;
 };

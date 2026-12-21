@@ -86,22 +86,24 @@ Re-running `prisma db push` keeps every managed object, and `prisma migrate diff
 ### Launched apps: `migrate`
 
 ```ts
-// Baseline (first migration): Prisma's full diff plus every managed object.
-//   prisma migrate diff --from-empty --to-schema ./schema.prisma --script > prisma.sql
-const baselineSql = ddl.composeMigrationSql(null, prismaMigrationSql);
-writeFileSync('prisma/ddl.definition.json', JSON.stringify(ddl.definition, null, 2));
+// Each migration folder keeps the change it made: prisma/migrations/<name>/ddl.change.json.
+const saved = migrationNames.map((name) =>
+  JSON.parse(readFileSync(`prisma/migrations/${name}/ddl.change.json`, 'utf8')),
+);
 
-// Every later migration: the definition saved by the previous one, and the SQL Prisma generated.
-const previous = JSON.parse(readFileSync('prisma/ddl.definition.json', 'utf8'));
-const migrationSql = ddl.composeMigrationSql(previous, prismaMigrationSql);
-writeFileSync('prisma/ddl.definition.json', JSON.stringify(ddl.definition, null, 2));
+// What the migrations so far produce together (null before the first one).
+const previous = ddl.replayMigrationChanges(saved);
 
-// Write the result to prisma/migrations/<name>/migration.sql, then:
-//   prisma migrate deploy
+// Prisma's SQL for this migration, with the managed DDL that changed spliced in.
+//   prisma migrate dev --create-only  (or prisma migrate diff --script for a baseline)
+writeFileSync(`prisma/migrations/${name}/migration.sql`, ddl.composeMigrationSql(previous, prismaMigrationSql));
+writeFileSync(`prisma/migrations/${name}/ddl.change.json`, JSON.stringify(ddl.migrationChangeSince(previous), null, 2));
+
+// then: prisma migrate deploy
 await ddl.verifyOrThrow(conn);
 ```
 
-`composeMigrationSql` puts extensions and drops of removed or changed objects **before** Prisma's SQL, and creates **after** it. It works out what changed from `ddl.definition`, the definition as plain JSON. Commit the saved file with the migration: without it, the next migration cannot know what to drop. `previous` must describe what the migrations produce together, so if you delete an unapplied migration, restore the file it was saved with. `migrationSqlParts(previous)` is empty on both sides when a change needs no migration.
+`composeMigrationSql` puts extensions and drops of removed or changed objects **before** Prisma's SQL, and creates **after** it. It works out what changed from `previous`, which must describe what the migrations produce together. Saving each migration's own change, rather than the whole definition, keeps `previous` right when two branches that each added a migration merge, and when an unapplied migration is deleted: its change goes with its folder. Commit `ddl.change.json` with the migration. `migrationSqlParts(previous)` is empty on both sides when a change needs no migration.
 
 ## Dialect support at a glance
 
@@ -420,8 +422,10 @@ ALTER TABLE "public"."Booking" ADD CONSTRAINT "ixddl_app_Booking_noRoomOverlap" 
 | `migrationSqlParts(previous)` | Yes | Yes | Yes | `{ before: string; after: string }` |
 | `composeMigrationSql(previous, prismaMigrationSql?, options?)` | Yes (`options: { concurrentIndexes? }`) | Yes (no `options`) | Yes (no `options`) | `string` |
 | `prebuildConcurrentPrismaIndexes(conn, pendingMigrationSqls)` | Yes | — | — | `Promise<{ created; repaired; skipped }>` |
+| `migrationChangeSince(previous)` | Yes | Yes | Yes | `DdlMigrationChange` |
+| `replayMigrationChanges(changes)` | Yes | Yes | Yes | the definition, or `null` when there are no changes |
 
-Handle properties: `dialect`, `namespace`; `schema` (PostgreSQL always, MySQL when given); `extensions` (PostgreSQL); `definition`, the input as plain JSON, to save as the next migration's `previous`.
+Handle properties: `dialect`, `namespace`; `schema` (PostgreSQL always, MySQL when given); `extensions` (PostgreSQL); `definition`, the input as plain JSON.
 
 ### `sync(conn, options?)`
 
@@ -446,7 +450,7 @@ Order: `ensureExtensions` (PostgreSQL), then `prune`, then checks, expression in
 
 Both compute the delta between `previous` and the current definition; `previous = null` means "everything", for a baseline.
 
-`previous` is a definition for the same dialect: `ddl.definition` from the last migration, live or parsed back from JSON. `null` means there is none. The dialect is not recorded in it, so keep one file per database. A different `namespace` or `schema` throws `invalidDefinition`.
+`previous` is a definition for the same dialect, usually `replayMigrationChanges(saved)`. `null` means there is none. The dialect is not recorded in a saved change, so keep one migrations folder per database. A different `namespace` or `schema` throws `invalidDefinition`.
 
 | Change between `previous` and now | `before` (runs before Prisma's SQL) | `after` (runs after Prisma's SQL) |
 | --- | --- | --- |
@@ -464,6 +468,25 @@ Drops go before Prisma's SQL so they still succeed when the same migration drops
 Migration SQL differs from `sync()` in three ways: PostgreSQL checks are added in one `ADD CONSTRAINT` (no `NOT VALID`), managed indexes are never `CONCURRENTLY`, and there is no live catalog to compare against, so a name collision surfaces as a database error when the migration runs.
 
 All three dialects are tested end to end through `prisma migrate deploy`: PostgreSQL with a baseline, removals, a concurrent prebuild and a shadow-database replay; MySQL with a baseline and a change; SQLite with a baseline and a table Prisma rebuilds.
+
+### `migrationChangeSince(previous)` and `replayMigrationChanges(changes)`
+
+`migrationChangeSince(previous)` returns what turns `previous` into the current definition, as plain JSON to save with the migration:
+
+```json
+{
+  "namespace": "app",
+  "extensions": ["pg_trgm"],
+  "objects": [
+    { "path": ["User", "expressionIndexes", "nameTrgm"], "declaration": { "expression": "lower(\"name\")", "method": "gin", "operatorClass": "gin_trgm_ops" } },
+    { "path": ["User", "checkConstraints", "agePositive"], "declaration": null }
+  ]
+}
+```
+
+Each object is listed whole when it was added or changed, and with `"declaration": null` when it was dropped. A declaration that renders the same SQL as before, such as a default spelled out, is no change. `extensions` lists the PostgreSQL extensions added (an extension is never dropped); MySQL and SQLite changes have none.
+
+`replayMigrationChanges(changes)` folds saved changes, oldest first, into one definition. A later change to the same object wins. On PostgreSQL a check, an exclusion and an expression index of one table can hold the same generated name, so an object added under a name replaces one of another kind under it, as the database does. Two merged branches that each added a migration replay to both their objects; deleting an unapplied migration's folder removes its change, so the next migration writes its objects again.
 
 ### `dropManaged(conn)`
 

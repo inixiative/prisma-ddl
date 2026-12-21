@@ -1,3 +1,4 @@
+import type { DdlMigrationChange } from '../migrationChanges';
 import type {
   MigrationSqlParts,
   SqlConnection,
@@ -45,4 +46,15 @@ export type MysqlDdlHandle = {
   migrationSqlParts(previous: MysqlDdlDefinition | null): MigrationSqlParts;
   /** Compose a migration or baseline SQL script combining Prisma SQL and managed DDL delta. */
   composeMigrationSql(previous: MysqlDdlDefinition | null, prismaMigrationSql?: string): string;
+  /**
+   * What turns `previous` into this definition, as plain JSON to save in the migration's folder.
+   * A declaration that renders the same SQL is no change.
+   */
+  migrationChangeSince(previous: MysqlDdlDefinition | null): DdlMigrationChange;
+  /**
+   * The definition the saved `changes` produce together, oldest first (`null` when there are none).
+   * Pass it as `previous` to `migrationSqlParts` or `composeMigrationSql`; it stays right when
+   * branches merge and when an unapplied migration is deleted.
+   */
+  replayMigrationChanges(changes: readonly DdlMigrationChange[]): MysqlDdlDefinition | null;
 };

@@ -1,3 +1,9 @@
+import {
+  type DdlMigrationChange,
+  type MigrationChangeDialect,
+  migrationChangeSince,
+  replayMigrationChanges,
+} from '../migrationChanges';
 import { spliceDdlIntoSql } from '../prismaMigrations';
 import { makeVerifyOrThrow, previousSpecOf, renderSpecDelta } from '../reconcile';
 import type { MigrationSqlParts } from '../types';
@@ -13,6 +19,11 @@ import type { MysqlDdlDefinition, MysqlDdlHandle } from './types';
 import { verifyMysqlDdl } from './verify';
 
 export { DdlError, type DdlErrorCode } from '../errors';
+export type {
+  DdlMigrationChange,
+  DdlMigrationChangeObject,
+  DdlMigrationChangePath,
+} from '../migrationChanges';
 export type {
   DdlDiagnostic,
   DdlDiagnosticCode,
@@ -56,6 +67,12 @@ const renderMysqlDelta = (
   };
 };
 
+// MySQL keeps checks and indexes under separate names, so no name is shared.
+const mysqlMigrationChanges: MigrationChangeDialect<MysqlDdlDefinition> = {
+  define: (definition) => defineDdl(definition),
+  fieldsSharingName: () => [],
+};
+
 /** Declare MySQL 8 DDL objects managed alongside Prisma (`checkConstraints`, `expressionIndexes`). */
 export const defineDdl = (input: MysqlDdlDefinition): MysqlDdlHandle => {
   const spec = normalizeMysqlInput(input);
@@ -90,5 +107,9 @@ export const defineDdl = (input: MysqlDdlDefinition): MysqlDdlHandle => {
     dropManaged: (connection) => dropManagedMysqlDdl(connection, spec),
     migrationSqlParts,
     composeMigrationSql,
+    migrationChangeSince: (previous) =>
+      migrationChangeSince(previous, input, mysqlMigrationChanges),
+    replayMigrationChanges: (changes: readonly DdlMigrationChange[]) =>
+      replayMigrationChanges(changes, mysqlMigrationChanges),
   });
 };
