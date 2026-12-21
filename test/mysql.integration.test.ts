@@ -72,9 +72,9 @@ describe('MySQL 8.4 live integration (real mysqld)', () => {
 
     const first = await v1.sync(conn);
     expect(first.created).toEqual([
-      'ixddl_app_Invoice_nonnegative_amount',
-      'ixddl_app_Invoice_non_forbidden_note',
-      'ixddl_app_Invoice_email_lower',
+      'ixddl_app_Invoice$nonnegative_amount',
+      'ixddl_app_Invoice$non_forbidden_note',
+      'ixddl_app_Invoice$email_lower',
     ]);
     await v1.verifyOrThrow(conn);
 
@@ -117,13 +117,13 @@ describe('MySQL 8.4 live integration (real mysqld)', () => {
 
     // NOT ENFORCED check constraint produces `notEnforced` diagnostic and is repaired by sync()
     await conn.execute(
-      `ALTER TABLE \`Invoice\` ALTER CHECK \`ixddl_app_Invoice_nonnegative_amount\` NOT ENFORCED`,
+      `ALTER TABLE \`Invoice\` ALTER CHECK \`ixddl_app_Invoice$nonnegative_amount\` NOT ENFORCED`,
     );
     const notEnforcedRes = await v1.verify(conn);
     expect(notEnforcedRes.ok).toBe(false);
     expect(notEnforcedRes.diagnostics.map((d) => d.code)).toEqual(['notEnforced']);
     const repaired = await v1.sync(conn);
-    expect(repaired.repaired).toEqual(['ixddl_app_Invoice_nonnegative_amount']);
+    expect(repaired.repaired).toEqual(['ixddl_app_Invoice$nonnegative_amount']);
     await v1.verifyOrThrow(conn);
 
     // Real drift detection across check, and expressionIndex
@@ -153,18 +153,18 @@ describe('MySQL 8.4 live integration (real mysqld)', () => {
     }
     const replaced = await v2.sync(conn, { replaceChanged: true });
     expect(replaced.replaced).toEqual([
-      'ixddl_app_Invoice_nonnegative_amount',
-      'ixddl_app_Invoice_email_lower',
+      'ixddl_app_Invoice$nonnegative_amount',
+      'ixddl_app_Invoice$email_lower',
     ]);
     await v2.verifyOrThrow(conn);
 
     // Composite key-part weakening (appending plain column to unique expression index while keeping marker) must fail verify()
     const [existingIdxRow] = await conn.query<{ comment: string }>(
-      `SELECT INDEX_COMMENT AS comment FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND LOWER(TABLE_NAME) = 'invoice' AND INDEX_NAME = 'ixddl_app_Invoice_email_lower' LIMIT 1`,
+      `SELECT INDEX_COMMENT AS comment FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND LOWER(TABLE_NAME) = 'invoice' AND INDEX_NAME = 'ixddl_app_Invoice$email_lower' LIMIT 1`,
     );
-    await conn.execute(`DROP INDEX \`ixddl_app_Invoice_email_lower\` ON \`Invoice\``);
+    await conn.execute(`DROP INDEX \`ixddl_app_Invoice$email_lower\` ON \`Invoice\``);
     await conn.execute(
-      `CREATE UNIQUE INDEX \`ixddl_app_Invoice_email_lower\` ON \`Invoice\` ((LOWER(TRIM(\`email\`))), \`id\`) COMMENT '${existingIdxRow?.comment ?? ''}'`,
+      `CREATE UNIQUE INDEX \`ixddl_app_Invoice$email_lower\` ON \`Invoice\` ((LOWER(TRIM(\`email\`))), \`id\`) COMMENT '${existingIdxRow?.comment ?? ''}'`,
     );
     const weakened = await v2.verify(conn);
     expect(weakened.ok).toBe(false);
@@ -214,7 +214,7 @@ describe('MySQL 8.4 live integration (real mysqld)', () => {
 
   test('a hand-made index with a managed name is an unmanaged conflict to verify and sync', async () => {
     await conn.execute(
-      `CREATE INDEX \`ixddl_hand_Invoice_email_lower\` ON \`Invoice\` (\`email\`)`,
+      `CREATE INDEX \`ixddl_hand_Invoice$email_lower\` ON \`Invoice\` (\`email\`)`,
     );
     const ddl = defineDdl({
       namespace: 'hand',
@@ -222,7 +222,7 @@ describe('MySQL 8.4 live integration (real mysqld)', () => {
     });
     expect((await ddl.verify(conn)).diagnostics.map((d) => d.code)).toEqual(['unmanagedConflict']);
     await expect(ddl.sync(conn)).rejects.toThrow(/without prisma-ddl ownership/);
-    await conn.execute(`DROP INDEX \`ixddl_hand_Invoice_email_lower\` ON \`Invoice\``);
+    await conn.execute(`DROP INDEX \`ixddl_hand_Invoice$email_lower\` ON \`Invoice\``);
   });
 
   test('settles after a key changes case or a check moves to another table', async () => {
@@ -255,9 +255,9 @@ describe('MySQL 8.4 live integration (real mysqld)', () => {
       'specDrift',
     ]);
     const synced = await after.sync(conn, { replaceChanged: true, prune: true });
-    expect(synced.pruned).toEqual(['ixddl_moved_A_b_c']);
-    expect(synced.created).toEqual(['ixddl_moved_A_b_c']);
-    expect(synced.replaced).toEqual(['ixddl_moved_A_positiveid', 'ixddl_moved_A_codelower']);
+    expect(synced.pruned).toEqual(['ixddl_moved_A$b_c']);
+    expect(synced.created).toEqual(['ixddl_moved_A_b$c']);
+    expect(synced.replaced).toEqual(['ixddl_moved_A$positiveid', 'ixddl_moved_A$codelower']);
     await after.verifyOrThrow(conn);
 
     const otherCase = defineDdl({

@@ -229,7 +229,7 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
     // Fix violating row and re-run sync(): repairs via VALIDATE and refreshes marker!
     await conn.execute(`UPDATE "Invoice" SET "amount" = 250 WHERE "id" = 'i1'`);
     const repaired = await stagedDdl.sync(conn, { stagedCheckValidation: true });
-    expect(repaired.repaired).toEqual(['ixddl_staged_Invoice_min_amount']);
+    expect(repaired.repaired).toEqual(['ixddl_staged_Invoice$min_amount']);
     await stagedDdl.verifyOrThrow(conn);
     await stagedDdl.dropManaged(conn);
 
@@ -257,7 +257,7 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
       expect((error as DdlError).code).toBe('managedDrift');
     }
     const replaced = await changed.sync(conn, { replaceChanged: true });
-    expect(replaced.replaced).toEqual(['ixddl_tmpl_Invoice_nonnegative_amount']);
+    expect(replaced.replaced).toEqual(['ixddl_tmpl_Invoice$nonnegative_amount']);
     await v1.sync(conn, { replaceChanged: true });
 
     // 11. Disguised plain-column expression index is rejected via pg_index.indexprs IS NULL
@@ -275,7 +275,7 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
 
     // 12. Same-name unmanaged conflict is refused
     await conn.execute(
-      `ALTER TABLE "public"."Invoice" ADD CONSTRAINT "ixddl_conflict_Invoice_pos" CHECK ("amount" >= 0)`,
+      `ALTER TABLE "public"."Invoice" ADD CONSTRAINT "ixddl_conflict_Invoice$pos" CHECK ("amount" >= 0)`,
     );
     const conflictSpec = defineDdl({
       namespace: 'conflict',
@@ -289,12 +289,12 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
       tables: { User: { expressionIndexes: { email: { expression: 'lower("email")' } } } },
     });
     for (const column of ['"User" ("email")', '"Invoice" ("roomId")']) {
-      await conn.execute(`CREATE INDEX "ixddl_hand_User_email" ON "public".${column}`);
+      await conn.execute(`CREATE INDEX "ixddl_hand_User$email" ON "public".${column}`);
       expect((await userEmail.verify(conn)).diagnostics.map((d) => d.code)).toEqual([
         'unmanagedConflict',
       ]);
       await expect(userEmail.sync(conn)).rejects.toMatchObject({ code: 'unmanagedConflict' });
-      await conn.execute(`DROP INDEX "public"."ixddl_hand_User_email"`);
+      await conn.execute(`DROP INDEX "public"."ixddl_hand_User$email"`);
     }
 
     // An interrupted concurrent build leaves an invalid index with no marker, which sync() rebuilds
@@ -304,17 +304,17 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
     });
     await expect(
       conn.execute(
-        `CREATE UNIQUE INDEX CONCURRENTLY "ixddl_cut_User_email" ON "public"."User" ((lower("email")))`,
+        `CREATE UNIQUE INDEX CONCURRENTLY "ixddl_cut_User$email" ON "public"."User" ((lower("email")))`,
       ),
     ).rejects.toThrow(/could not create unique index/);
     expect((await interrupted.verify(conn)).diagnostics.map((d) => d.code)).toEqual([
       'invalidIndex',
     ]);
-    expect((await interrupted.sync(conn)).repaired).toEqual(['ixddl_cut_User_email']);
+    expect((await interrupted.sync(conn)).repaired).toEqual(['ixddl_cut_User$email']);
     await interrupted.verifyOrThrow(conn);
     await interrupted.dropManaged(conn);
 
-    // The same generated name on two tables: User_x.y and User.x_y
+    // An index moved to another table: User_x.y becomes User.x_y
     await conn.execute(`CREATE TABLE "public"."User_x" ("id" TEXT, "email" TEXT)`);
     const emailIndex = { expression: 'lower("email")' };
     const beforeMove = defineDdl({
@@ -330,7 +330,9 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
       'missing',
       'orphan',
     ]);
-    await expect(afterMove.sync(conn)).rejects.toMatchObject({ code: 'managedDrift' });
+    // `User_x.y` and `User.x_y` have their own names, so the move needs no prune to land.
+    expect((await afterMove.sync(conn)).created).toEqual(['ixddl_moved_User$x_y']);
+    expect((await afterMove.verify(conn)).diagnostics.map((d) => d.code)).toEqual(['orphan']);
     await afterMove.sync(conn, { prune: true });
     await afterMove.verifyOrThrow(conn);
     await afterMove.dropManaged(conn);
@@ -341,12 +343,12 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
       extensions: ['btree_gist'],
       tables: { Invoice: { exclusionConstraints: { slot: { elements: ['"id" WITH ='] } } } },
     });
-    await conn.execute(`CREATE INDEX "ixddl_held_Invoice_slot" ON "public"."Invoice" ("id")`);
+    await conn.execute(`CREATE INDEX "ixddl_held_Invoice$slot" ON "public"."Invoice" ("id")`);
     expect((await exclusion.verify(conn)).diagnostics.map((d) => d.code)).toEqual([
       'unmanagedConflict',
     ]);
     await expect(exclusion.sync(conn)).rejects.toMatchObject({ code: 'unmanagedConflict' });
-    await conn.execute(`DROP INDEX "public"."ixddl_held_Invoice_slot"`);
+    await conn.execute(`DROP INDEX "public"."ixddl_held_Invoice$slot"`);
     await conn.execute(`DROP TABLE "public"."User_x"`);
 
     // A key that changes kind keeps its name, so prune has to drop the old object first
@@ -366,16 +368,16 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
       `SELECT obj_description(c.oid, 'pg_constraint') AS comment
        FROM pg_constraint c
        JOIN pg_class r ON r.oid = c.conrelid
-       WHERE r.relname = 'Invoice' AND c.conname = 'ixddl_tmpl_Invoice_nonnegative_amount'`,
+       WHERE r.relname = 'Invoice' AND c.conname = 'ixddl_tmpl_Invoice$nonnegative_amount'`,
     );
     await conn.execute(
-      `ALTER TABLE "public"."Invoice" DROP CONSTRAINT "ixddl_tmpl_Invoice_nonnegative_amount"`,
+      `ALTER TABLE "public"."Invoice" DROP CONSTRAINT "ixddl_tmpl_Invoice$nonnegative_amount"`,
     );
     await conn.execute(
-      `ALTER TABLE "public"."Invoice" ADD CONSTRAINT "ixddl_tmpl_Invoice_nonnegative_amount" CHECK ("amount" >= 1)`,
+      `ALTER TABLE "public"."Invoice" ADD CONSTRAINT "ixddl_tmpl_Invoice$nonnegative_amount" CHECK ("amount" >= 1)`,
     );
     await conn.execute(
-      `COMMENT ON CONSTRAINT "ixddl_tmpl_Invoice_nonnegative_amount" ON "public"."Invoice" IS '${oldCommentRow?.comment ?? ''}'`,
+      `COMMENT ON CONSTRAINT "ixddl_tmpl_Invoice$nonnegative_amount" ON "public"."Invoice" IS '${oldCommentRow?.comment ?? ''}'`,
     );
     const verifyCatalogDrift = await v1.verify(conn);
     expect(verifyCatalogDrift.ok).toBe(false);
@@ -529,7 +531,7 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
       const mig2Sql = ddlV2.composeMigrationSql(ddlV1.definition, diffV2.out);
       expect(mig2Sql).toContain('CREATE EXTENSION IF NOT EXISTS "pg_trgm";');
       expect(mig2Sql).toContain('CREATE INDEX IF NOT EXISTS "Contact_valueKey_trgm_idx"');
-      expect(mig2Sql).toContain('CREATE UNIQUE INDEX "ixddl_app_Contact_value_lower"');
+      expect(mig2Sql).toContain('CREATE UNIQUE INDEX "ixddl_app_Contact$value_lower"');
 
       // Existing primary key collision (`Contact_pkey`) must fail closed rather than falsely reporting created
       const pkeyClashSql = `CREATE UNIQUE INDEX IF NOT EXISTS "Contact_pkey" ON "Contact"("valueKey");`;
@@ -622,7 +624,7 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
       // Pre-build Prisma-native index CONCURRENTLY (managed ixddl_ index is skipped because not IF NOT EXISTS + ixddl_ prefix)
       const prebuilt = await ddlV2.prebuildConcurrentPrismaIndexes(conn, [mig2Sql]);
       expect(prebuilt.created).toEqual(['Contact_valueKey_trgm_idx']);
-      expect(prebuilt.skipped).toContain('ixddl_app_Contact_value_lower');
+      expect(prebuilt.skipped).toContain('ixddl_app_Contact$value_lower');
 
       // prisma migrate deploy succeeds cleanly & passes verify()
       const deployRes = project.prisma(['migrate', 'deploy'], migUrl);

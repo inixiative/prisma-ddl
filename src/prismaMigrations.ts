@@ -152,6 +152,20 @@ export const analyzePrismaMigrationSql = (
   return { createdTables, alteredTables, indexes };
 };
 
+/** Tables a PostgreSQL or MySQL Prisma migration drops (`DROP TABLE`), as the database names them. */
+export const extractDroppedTables = (
+  sql: string,
+  dialect: 'postgresql' | 'mysql',
+): ReadonlySet<string> => {
+  const unquote = dialect === 'postgresql' ? unquotePostgresIdentifier : unquoteIdentifier;
+  const dropped = new Set<string>();
+  for (const span of splitSqlStatements(sql)) {
+    const match = DROP_TABLE_RE.exec(sql.slice(span.codeStart, span.end).trim());
+    if (match?.[2]) dropped.add(unquote(match[2]));
+  }
+  return dropped;
+};
+
 /** Detect tables rebuilt via SQLite `RedefineTables` (`DROP TABLE` or `ALTER TABLE ... RENAME TO`, SQLite ASCII case-insensitive). */
 export const extractRebuiltSqliteTables = (sql: string): ReadonlySet<string> => {
   const rebuilt = new Set<string>();

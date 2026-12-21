@@ -30,15 +30,15 @@ describe('replaying the change each migration saved', () => {
   test('keeps an older branch’s drop when a newer one still listed the object', () => {
     const merged = replay(baseline, since(user()), since(user('a', 'c')));
     expect(user('c').migrationSqlParts(merged)).toEqual(nothingToWrite);
-    expect(user('a', 'c').migrationSqlParts(merged).after).toContain('ixddl_test_User_a');
+    expect(user('a', 'c').migrationSqlParts(merged).after).toContain('ixddl_test_User$a');
   });
 
   test('writes an object again when the migration that added it was deleted', () => {
     const addB = since(user('a', 'b'));
     const addC = user('a', 'b', 'c').migrationChangeSince(replay(baseline, addB));
     const { after } = user('a', 'b', 'c').migrationSqlParts(replay(baseline, addC));
-    expect(after).toContain('ixddl_test_User_b');
-    expect(after).not.toContain('ixddl_test_User_c');
+    expect(after).toContain('ixddl_test_User$b');
+    expect(after).not.toContain('ixddl_test_User$c');
   });
 
   test('replaces a changed object whole, and keeps an extension no longer declared', () => {
@@ -70,7 +70,7 @@ describe('replaying the change each migration saved', () => {
     expect(addCheck.objects.map(({ path }) => path)).toEqual([['User', 'checkConstraints', 'b']]);
 
     const { after } = spelledOut.migrationSqlParts(replay(baseline, addCheck));
-    expect(after).toContain('ixddl_test_User_n');
+    expect(after).toContain('ixddl_test_User$n');
 
     const makeUnique = index({ unique: true }, 'a').migrationChangeSince(
       replay(baseline, addIndex),
@@ -83,7 +83,7 @@ describe('replaying the change each migration saved', () => {
     const addExtension = define({}, ['pg_trgm']).migrationChangeSince(null);
     const spaced = define({ User: { checkConstraints: checks('a') } }, [' pg_trgm ']);
     const addCheck = spaced.migrationChangeSince(replay(addExtension));
-    expect(addCheck.extensions).toEqual([]);
+    expect(addCheck).not.toHaveProperty('extensions');
     expect(spaced.migrationSqlParts(replay(addCheck)).before).toContain('"pg_trgm"');
   });
 
@@ -178,7 +178,7 @@ describe('the same changes on MySQL and SQLite', () => {
 });
 
 describe('replay follows the names objects hold in the database', () => {
-  test('a drop on one branch takes the object another branch moved to the same generated name', () => {
+  test('an index moved to another table keeps its own name, so a drop elsewhere leaves it', () => {
     const index = { expression: 'lower("c")' };
     const at = (table: string, key: string) =>
       defineDdl({ namespace: 'app', tables: { [table]: { expressionIndexes: { [key]: index } } } });
@@ -186,10 +186,13 @@ describe('replay follows the names objects hold in the database', () => {
     const base = at('A_B', 'c').migrationChangeSince(null);
     const moved = at('A', 'B_c').migrationChangeSince(empty.replayMigrationChanges([base]));
     const dropped = empty.migrationChangeSince(empty.replayMigrationChanges([base]));
-    // Applied in this order, the second branch's DROP INDEX removes the index the first one made.
     const merged = empty.replayMigrationChanges([base, moved, dropped]);
-    expect(merged?.tables).toEqual({});
-    expect(at('A', 'B_c').migrationSqlParts(merged).after).toContain('ixddl_app_A_B_c');
+    expect(at('A', 'B_c').migrationSqlParts(merged)).toEqual(nothingToWrite);
+    expect(moved.objects.map(({ path }) => path)).toEqual([
+      ['A_B', 'expressionIndexes', 'c'],
+      ['A', 'expressionIndexes', 'B_c'],
+    ]);
+    expect(at('A', 'B_c').migrationSqlParts(null).after).toContain('"ixddl_app_A$B_c"');
   });
 
   test('MySQL matches names case-insensitively', () => {
@@ -236,12 +239,12 @@ describe('a SQLite table Prisma rebuilt', () => {
     const base = sqlite().replayMigrationChanges([first]);
     const addB = sqlite('a', 'b').migrationChangeSince(base);
     const rebuild = sqlite('a').migrationChangeSince(base, rebuildUser);
-    expect(rebuild.rebuiltTables).toEqual(['user']);
+    expect(rebuild.droppedTables).toEqual(['user']);
     expect(rebuild.objects.map(({ path }) => path[2])).toEqual(['a']);
 
     const merged = sqlite().replayMigrationChanges([first, addB, rebuild]);
     expect(Object.keys(merged?.tables?.User?.expressionIndexes ?? {})).toEqual(['a']);
-    expect(sqlite('a', 'b').migrationSqlParts(merged).after).toContain('ixddl_test_User_b');
+    expect(sqlite('a', 'b').migrationSqlParts(merged).after).toContain('ixddl_test_User$b');
   });
 
   test('records nothing extra without the Prisma SQL', () => {
@@ -269,15 +272,27 @@ describe('what a change is recorded from', () => {
     });
   });
 
-  test('a getter is read once, into the copy both the SQL and the change come from', () => {
+  test('a class instance is refused, so nothing its prototype holds is lost', () => {
     class UserDdl {
       get expressionIndexes() {
         return { email: { expression: 'lower("email")' } };
       }
     }
-    const ddl = defineDdl({ namespace: 'app', tables: { User: new UserDdl() } });
-    const change = ddl.migrationChangeSince(defineDdl({ namespace: 'app' }).definition);
-    expect(ddl.migrationSqlParts(ddl.replayMigrationChanges([change]))).toEqual(nothingToWrite);
+    for (const define of [defineDdl, defineMysqlDdl, defineSqliteDdl])
+      expect(() => define({ namespace: 'app', tables: { User: new UserDdl() } } as never)).toThrow(
+        expect.objectContaining({
+          code: 'invalidDefinition',
+          message: expect.stringContaining('tables.User'),
+        }),
+      );
+  });
+
+  test('a value that cannot be copied is reported by path, as before', () => {
+    const withFunction = { namespace: 'app', tables: { T: { checkConstraints: { a: () => 1 } } } };
+    for (const define of [defineDdl, defineMysqlDdl, defineSqliteDdl])
+      expect(() => define(withFunction as never)).toThrow(
+        expect.objectContaining({ name: 'DdlError', code: expect.any(String) }),
+      );
   });
 
   test('a long MySQL key compares under the handle’s own namespace', () => {
@@ -320,5 +335,57 @@ describe('changes from somewhere else', () => {
       objects: [{ path: ['T', 'expressionIndexes', 'x'], declaration: 42 }],
     } as unknown as DdlMigrationChange;
     expect(() => inSchema().replayMigrationChanges([broken])).toThrow();
+  });
+});
+
+describe('a table Prisma dropped', () => {
+  test('takes its objects with it on PostgreSQL and MySQL', () => {
+    const pg = (names: string[]) => define({ T: { checkConstraints: checks(...names) } });
+    const pgBase = defineDdl({ namespace: 'test' }).migrationChangeSince(null);
+    const addCheck = pg(['positive']).migrationChangeSince(user().replayMigrationChanges([pgBase]));
+    const dropTable = define({}).migrationChangeSince(
+      user().replayMigrationChanges([pgBase]),
+      'DROP TABLE "T";',
+    );
+    expect(dropTable.droppedTables).toEqual(['T']);
+    const merged = user().replayMigrationChanges([pgBase, addCheck, dropTable]);
+    expect(merged?.tables).toEqual({});
+
+    const mysql = (names: string[]) =>
+      defineMysqlDdl({ namespace: 'test', tables: { T: { checkConstraints: checks(...names) } } });
+    const empty = defineMysqlDdl({ namespace: 'test' });
+    const addMysqlCheck = mysql(['positive']).migrationChangeSince(null);
+    const dropMysqlTable = empty.migrationChangeSince(null, 'DROP TABLE `t`;');
+    expect(empty.replayMigrationChanges([addMysqlCheck, dropMysqlTable])?.tables).toEqual({});
+  });
+
+  test('only matches its own name on PostgreSQL, where case counts', () => {
+    const lower = define({ t: { checkConstraints: checks('a') } });
+    const dropUpper = define({ t: { checkConstraints: checks('a') } }).migrationChangeSince(
+      lower.replayMigrationChanges([lower.migrationChangeSince(null)]),
+      'DROP TABLE "T";',
+    );
+    const replayed = lower.replayMigrationChanges([lower.migrationChangeSince(null), dropUpper]);
+    expect(replayed?.tables).toEqual(lower.definition.tables);
+  });
+});
+
+describe('a saved file that is not a change', () => {
+  const ddl = define({ T: { checkConstraints: checks('a') } });
+  const corrupt = [
+    null,
+    { namespace: 'test' },
+    { namespace: 'test', objects: [null] },
+    { namespace: 'test', objects: [{ path: 'T', declaration: null }] },
+    { namespace: 'test', objects: [{ path: ['T', 'checkConstraint', 'a'], declaration: null }] },
+    { namespace: 'test', droppedTables: 'T', objects: [] },
+  ];
+  test.each(corrupt.map((change) => [change]))('is refused by name: %j', (change) => {
+    expect(() => ddl.replayMigrationChanges([change as never])).toThrow(
+      expect.objectContaining({
+        code: 'invalidDefinition',
+        message: expect.stringContaining('migration change 0'),
+      }),
+    );
   });
 });

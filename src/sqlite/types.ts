@@ -54,8 +54,7 @@ export type SqliteDdlHandle = {
   /**
    * What turns `previous` into this definition, as plain JSON to save in the migration's folder.
    * A declaration that renders the same SQL is no change. Pass the Prisma SQL you gave
-   * `composeMigrationSql`: an index on a table Prisma rebuilt is recorded again, since the rebuild
-   * dropped it.
+   * `composeMigrationSql`: a table it drops takes its managed objects with it, and a table it rebuilds has its indexes created again.
    */
   migrationChangeSince(
     previous: SqliteDdlDefinition | null,

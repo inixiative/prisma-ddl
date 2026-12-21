@@ -1,10 +1,12 @@
+import { copyPlainDefinition } from '../definitionCopy';
 import { type MigrationChangeDialect, makeMigrationChangeMethods } from '../migrationChanges';
 import { managedObjectName } from '../naming';
-import { spliceDdlIntoSql } from '../prismaMigrations';
+import { extractDroppedTables, spliceDdlIntoSql } from '../prismaMigrations';
 import { makeVerifyOrThrow, previousSpecOf, renderSpecDelta } from '../reconcile';
 import type { MigrationSqlParts } from '../types';
 import {
   MYSQL_MAX_IDENTIFIER_BYTES,
+  MYSQL_TABLE_KEYS,
   mysqlNameClaimsOf,
   type NormalizedMysqlSpec,
   normalizeMysqlInput,
@@ -70,15 +72,18 @@ const renderMysqlDelta = (
 
 const mysqlMigrationChanges: MigrationChangeDialect<MysqlDdlDefinition> = {
   define: (definition) => defineDdl(definition),
+  fields: MYSQL_TABLE_KEYS,
   objectNameOf: (namespace, table, key) =>
     managedObjectName(namespace, table, key, MYSQL_MAX_IDENTIFIER_BYTES),
   claimsOf: mysqlNameClaimsOf,
-  dropFamilyOf: (field) => field,
+  tableKeyOf: (table) => table.toLowerCase(),
+  droppedTablesOf: (sql) => extractDroppedTables(sql, 'mysql'),
+  recreatesDroppedTables: false,
 };
 
 /** Declare MySQL 8 DDL objects managed alongside Prisma (`checkConstraints`, `expressionIndexes`). */
 export const defineDdl = (input: MysqlDdlDefinition): MysqlDdlHandle => {
-  const definition = structuredClone(input);
+  const definition = copyPlainDefinition(input, normalizeMysqlInput);
   const spec = normalizeMysqlInput(definition);
   const migrationChanges = makeMigrationChangeMethods(
     definition,
@@ -117,7 +122,7 @@ export const defineDdl = (input: MysqlDdlDefinition): MysqlDdlHandle => {
     dropManaged: (connection) => dropManagedMysqlDdl(connection, spec),
     migrationSqlParts,
     composeMigrationSql,
-    migrationChangeSince: (previous) => migrationChanges.migrationChangeSince(previous),
+    migrationChangeSince: migrationChanges.migrationChangeSince,
     replayMigrationChanges: migrationChanges.replayMigrationChanges,
   });
 };

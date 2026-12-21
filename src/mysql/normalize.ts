@@ -45,7 +45,10 @@ export type NormalizedMysqlSpec = {
 };
 
 const MYSQL_TOP_KEYS = new Set(['namespace', 'schema', 'tables']);
-const MYSQL_TABLE_KEYS = new Set(['checkConstraints', 'expressionIndexes']);
+export const MYSQL_TABLE_KEYS: ReadonlySet<string> = new Set([
+  'checkConstraints',
+  'expressionIndexes',
+]);
 const MYSQL_INDEX_KEYS = new Set(['expression', 'unique']);
 const OTHER_DIALECT_TOP_KEYS = new Set(['extensions']);
 const OTHER_DIALECT_TABLE_KEYS = new Set(['exclusionConstraints']);

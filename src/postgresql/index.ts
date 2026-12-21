@@ -1,8 +1,13 @@
 import { engineGlobals } from '@inixiative/globals';
 import '../engineGlobals';
+import { copyPlainDefinition } from '../definitionCopy';
 import { type MigrationChangeDialect, makeMigrationChangeMethods } from '../migrationChanges';
 import { assertNoUnknownKeys, managedObjectName, managedPrefix } from '../naming';
-import { prepareConcurrentMigrationSql, spliceDdlIntoSql } from '../prismaMigrations';
+import {
+  extractDroppedTables,
+  prepareConcurrentMigrationSql,
+  spliceDdlIntoSql,
+} from '../prismaMigrations';
 import { makeVerifyOrThrow, previousSpecOf, renderSpecDelta } from '../reconcile';
 import type { MigrationSqlParts } from '../types';
 import { prebuildPostgresConcurrentPrismaIndexes } from './concurrent';
@@ -10,6 +15,7 @@ import {
   type NormalizedPostgresSpec,
   normalizePostgresInput,
   POSTGRES_MAX_IDENTIFIER_BYTES,
+  POSTGRES_TABLE_KEYS,
   postgresNameClaimsOf,
 } from './normalize';
 import {
@@ -64,11 +70,15 @@ const POSTGRES_COMPOSE_OPTION_KEYS = new Set(['concurrentIndexes']);
 
 const postgresMigrationChanges: MigrationChangeDialect<PostgresDdlDefinition> = {
   define: (definition) => defineDdl(definition),
+  fields: POSTGRES_TABLE_KEYS,
   objectNameOf: (namespace, table, key) =>
     managedObjectName(namespace, table, key, POSTGRES_MAX_IDENTIFIER_BYTES),
   claimsOf: postgresNameClaimsOf,
   // `DROP CONSTRAINT` takes a check or an exclusion of the name; `DROP INDEX` only an index.
   dropFamilyOf: (field) => (field === 'expressionIndexes' ? 'index' : 'constraint'),
+  tableKeyOf: (table) => table,
+  droppedTablesOf: (sql) => extractDroppedTables(sql, 'postgresql'),
+  recreatesDroppedTables: false,
 };
 
 const renderPostgresDelta = (
@@ -116,7 +126,7 @@ const renderPostgresDelta = (
 
 /** Declare PostgreSQL DDL objects managed alongside Prisma (`extensions`, `checkConstraints`, `expressionIndexes`, `exclusionConstraints`). */
 export const defineDdl = (input: PostgresDdlDefinition): PostgresDdlHandle => {
-  const definition = structuredClone(input);
+  const definition = copyPlainDefinition(input, normalizePostgresInput);
   const spec = normalizePostgresInput(definition);
   const migrationChanges = makeMigrationChangeMethods(
     definition,
@@ -179,7 +189,7 @@ export const defineDdl = (input: PostgresDdlDefinition): PostgresDdlHandle => {
       prebuildPostgresConcurrentPrismaIndexes(connection, spec, pendingMigrationSqls),
     migrationSqlParts,
     composeMigrationSql,
-    migrationChangeSince: (previous) => migrationChanges.migrationChangeSince(previous),
+    migrationChangeSince: migrationChanges.migrationChangeSince,
     replayMigrationChanges: migrationChanges.replayMigrationChanges,
   });
 };

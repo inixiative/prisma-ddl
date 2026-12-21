@@ -37,7 +37,7 @@ export type NormalizedSqliteSpec = {
 };
 
 const SQLITE_TOP_KEYS = new Set(['namespace', 'tables']);
-const SQLITE_TABLE_KEYS = new Set(['expressionIndexes']);
+export const SQLITE_TABLE_KEYS: ReadonlySet<string> = new Set(['expressionIndexes']);
 const SQLITE_INDEX_KEYS = new Set(['expression', 'unique', 'where']);
 const OTHER_DIALECT_TOP_KEYS = new Set(['schema', 'extensions']);
 const OTHER_DIALECT_TABLE_KEYS = new Set(['checkConstraints', 'exclusionConstraints']);

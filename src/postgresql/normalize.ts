@@ -71,7 +71,7 @@ export type NormalizedPostgresSpec = {
 };
 
 const POSTGRES_TOP_KEYS = new Set(['namespace', 'schema', 'extensions', 'tables']);
-const POSTGRES_TABLE_KEYS = new Set([
+export const POSTGRES_TABLE_KEYS: ReadonlySet<string> = new Set([
   'checkConstraints',
   'expressionIndexes',
   'exclusionConstraints',
@@ -245,12 +245,15 @@ export const normalizePostgresInput = (input: PostgresDdlDefinition): Normalized
       ...checks.map((c) => ['checkConstraints', 'check', c] as const),
       ...exclusions.map((e) => ['exclusionConstraints', 'exclusion', e] as const),
       ...expressionIndexes.map((idx) => ['expressionIndexes', 'expressionIndex', idx] as const),
-    ].flatMap(([field, kind, object]) =>
-      postgresNameClaimsOf(field, object.table, object.objectName).map((claim) => ({
-        ...claim,
-        label: `${kind} '${object.table}.${object.key}'`,
-      })),
-    ),
+    ]
+      .flatMap(([field, kind, object]) =>
+        postgresNameClaimsOf(field, object.table, object.objectName).map((claim) => ({
+          ...claim,
+          label: `${kind} '${object.table}.${object.key}'`,
+        })),
+      )
+      // Constraint names first, as before, so the same definition reports the same collision.
+      .sort((a, b) => Number(a.scope === 'relation') - Number(b.scope === 'relation')),
   );
 
   return Object.freeze({

@@ -1,12 +1,14 @@
+import { copyPlainDefinition } from '../definitionCopy';
 import { type MigrationChangeDialect, makeMigrationChangeMethods } from '../migrationChanges';
 import { managedObjectName } from '../naming';
 import { extractRebuiltSqliteTables, spliceDdlIntoSql } from '../prismaMigrations';
-import { makeVerifyOrThrow, previousSpecOf, renderSpecDelta } from '../reconcile';
+import { asciiLower, makeVerifyOrThrow, previousSpecOf, renderSpecDelta } from '../reconcile';
 import type { MigrationSqlParts } from '../types';
 import {
   type NormalizedSqliteSpec,
   normalizeSqliteInput,
   SQLITE_MAX_IDENTIFIER_BYTES,
+  SQLITE_TABLE_KEYS,
   sqliteNameClaimsOf,
 } from './normalize';
 import { dropManagedSqliteDdl, syncSqliteDdl, verifySqliteDdl } from './reconcile';
@@ -54,15 +56,18 @@ const renderSqliteDelta = (
 
 const sqliteMigrationChanges: MigrationChangeDialect<SqliteDdlDefinition> = {
   define: (definition) => defineDdl(definition),
+  fields: SQLITE_TABLE_KEYS,
   objectNameOf: (namespace, table, key) =>
     managedObjectName(namespace, table, key, SQLITE_MAX_IDENTIFIER_BYTES),
   claimsOf: sqliteNameClaimsOf,
-  dropFamilyOf: (field) => field,
+  tableKeyOf: asciiLower,
+  droppedTablesOf: extractRebuiltSqliteTables,
+  recreatesDroppedTables: true,
 };
 
 /** Declare SQLite DDL objects managed alongside Prisma (`expressionIndexes`). */
 export const defineDdl = (input: SqliteDdlDefinition): SqliteDdlHandle => {
-  const definition = structuredClone(input);
+  const definition = copyPlainDefinition(input, normalizeSqliteInput);
   const spec = normalizeSqliteInput(definition);
   const migrationChanges = makeMigrationChangeMethods(
     definition,
@@ -106,13 +111,7 @@ export const defineDdl = (input: SqliteDdlDefinition): SqliteDdlHandle => {
     dropManaged: (connection) => dropManagedSqliteDdl(connection, spec),
     migrationSqlParts,
     composeMigrationSql,
-    migrationChangeSince: (previous, prismaMigrationSql) =>
-      migrationChanges.migrationChangeSince(
-        previous,
-        prismaMigrationSql === undefined
-          ? undefined
-          : extractRebuiltSqliteTables(prismaMigrationSql),
-      ),
+    migrationChangeSince: migrationChanges.migrationChangeSince,
     replayMigrationChanges: migrationChanges.replayMigrationChanges,
   });
 };

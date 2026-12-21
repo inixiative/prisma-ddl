@@ -104,9 +104,13 @@ export type PostgresDdlHandle = {
   ): string;
   /**
    * What turns `previous` into this definition, as plain JSON to save in the migration's folder.
-   * A declaration that renders the same SQL is no change.
+   * A declaration that renders the same SQL is no change. Pass the Prisma SQL you gave
+   * `composeMigrationSql`: a table it drops takes its managed objects with it.
    */
-  migrationChangeSince(previous: PostgresDdlDefinition | null): DdlMigrationChange;
+  migrationChangeSince(
+    previous: PostgresDdlDefinition | null,
+    prismaMigrationSql?: string,
+  ): DdlMigrationChange;
   /**
    * The definition the saved `changes` produce together, oldest first (`null` when there are none).
    * Pass it as `previous` to `migrationSqlParts` or `composeMigrationSql`; it stays right when

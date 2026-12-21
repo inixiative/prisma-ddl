@@ -1,4 +1,5 @@
-import { asciiLower, previousSpecOf } from './reconcile';
+import { DdlError } from './errors';
+import { previousSpecOf } from './reconcile';
 import type { MigrationSqlParts } from './types';
 
 /** One declared object: `[table, field, name]`, as `tables[table][field][name]` in a definition. */
@@ -20,10 +21,11 @@ export type DdlMigrationChange = {
   /** PostgreSQL only. An extension is only ever added, never dropped. */
   readonly extensions?: readonly string[];
   /**
-   * SQLite only: tables Prisma rebuilt, which dropped every index on them. `objects` then lists
-   * every object the migration created again on those tables.
+   * Tables the migration's Prisma SQL dropped, which took every managed object on them. On SQLite
+   * that includes a table Prisma rebuilt, and `objects` then lists every object the migration
+   * created again on it.
    */
-  readonly rebuiltTables?: readonly string[];
+  readonly droppedTables?: readonly string[];
   readonly objects: readonly DdlMigrationChangeObject[];
 };
 
@@ -44,15 +46,27 @@ export type MigrationChangeDialect<Definition extends DefinitionShape> = {
     readonly extensions?: readonly string[];
     migrationSqlParts(previous: Definition | null): MigrationSqlParts;
   };
+  /** The fields a table declares objects under. */
+  readonly fields: ReadonlySet<string>;
   /** The generated database name of the object at `table`, `key`. */
   readonly objectNameOf: (namespace: string, table: string, key: string) => string;
-  /** The names a `field` object holds; the dialect's uniqueness check uses the same claims. */
+  /**
+   * The names a `field` object holds; the dialect's uniqueness check uses the same claims. The first
+   * is the name its drop statement targets.
+   */
   readonly claimsOf: (field: string, table: string, objectName: string) => readonly DdlNameClaim[];
   /**
    * Objects whose fields share a family are dropped by the same statement, which takes whichever
-   * of them holds the name (PostgreSQL's `DROP CONSTRAINT` takes a check or an exclusion).
+   * of them holds the name (PostgreSQL's `DROP CONSTRAINT` takes a check or an exclusion). Each
+   * field is its own family when absent.
    */
-  readonly dropFamilyOf: (field: string) => string;
+  readonly dropFamilyOf?: (field: string) => string;
+  /** A table name as the database compares it. */
+  readonly tableKeyOf: (table: string) => string;
+  /** The tables a Prisma migration's SQL drops. */
+  readonly droppedTablesOf: (prismaMigrationSql: string) => ReadonlySet<string>;
+  /** Whether `composeMigrationSql` creates the declared objects of a dropped table again (SQLite rebuilds). */
+  readonly recreatesDroppedTables: boolean;
 };
 
 const pathKey = (path: DdlMigrationChangePath): string => JSON.stringify(path);
@@ -109,24 +123,26 @@ export const replayMigrationChanges = <Definition extends DefinitionShape>(
 ): Definition | null => {
   if (changes.length === 0) return null;
 
+  const dropFamilyOf = dialect.dropFamilyOf ?? ((field: string) => field);
   const held = new Map<string, HeldObject>();
   for (const change of changes) {
-    const rebuilt = new Set((change.rebuiltTables ?? []).map(asciiLower));
-    for (const [key, object] of held) if (rebuilt.has(asciiLower(object.path[0]))) held.delete(key);
+    const dropped = new Set((change.droppedTables ?? []).map(dialect.tableKeyOf));
+    for (const [key, object] of held)
+      if (dropped.has(dialect.tableKeyOf(object.path[0]))) held.delete(key);
 
     for (const object of change.objects) {
       const [table, field, name] = object.path;
       const objectName = dialect.objectNameOf(scope.namespace, table, name);
       const claims = dialect.claimsOf(field, table, objectName);
-      const dropped = object.declaration === null;
+      const isDrop = object.declaration === null;
+      const reached = isDrop ? claims.slice(0, 1) : claims;
       for (const [key, other] of held) {
-        if (!sharesClaim(other.claims, claims)) continue;
-        if (dropped && dialect.dropFamilyOf(other.path[1]) !== dialect.dropFamilyOf(field))
-          continue;
+        if (!sharesClaim(other.claims, reached)) continue;
+        if (isDrop && dropFamilyOf(other.path[1]) !== dropFamilyOf(field)) continue;
         held.delete(key);
       }
       held.delete(pathKey(object.path));
-      if (!dropped) held.set(pathKey(object.path), { ...object, claims });
+      if (!isDrop) held.set(pathKey(object.path), { ...object, claims });
     }
   }
   const extensions = [...new Set(changes.flatMap((change) => change.extensions ?? []))];
@@ -140,13 +156,14 @@ export const replayMigrationChanges = <Definition extends DefinitionShape>(
 
 /**
  * What turns `previous` into `definition`. A declaration that renders the same SQL, such as a default
- * spelled out, is no change. Objects on `rebuiltTables` are all listed, since the rebuild dropped them.
+ * spelled out, is no change. When the dialect creates a dropped table's objects again, every declared
+ * object on `droppedTables` is listed.
  */
 export const migrationChangeSince = <Definition extends DefinitionShape>(
   previous: Definition | null,
   definition: Definition,
   dialect: MigrationChangeDialect<Definition>,
-  rebuiltTables: ReadonlySet<string> = new Set(),
+  droppedTables: ReadonlySet<string> = new Set(),
 ): DdlMigrationChange => {
   const { namespace, schema } = definition;
   const single = (path: DdlMigrationChangePath, declaration: unknown) => {
@@ -157,41 +174,75 @@ export const migrationChangeSince = <Definition extends DefinitionShape>(
       tables: { [table]: { [field]: { [name]: declaration } } },
     } as unknown as Definition;
   };
-  const isUnchanged = (next: DdlMigrationChangeObject, before: DdlMigrationChangeObject) => {
-    if (pathKey(next.path) !== pathKey(before.path)) return false;
-    const { before: drops, after: creates } = dialect
-      .define(single(next.path, next.declaration))
-      .migrationSqlParts(single(before.path, before.declaration));
-    return !drops && !creates;
-  };
 
   const previousObjects = objectsOf(previous);
+  const previousByPath = new Map(previousObjects.map((object) => [pathKey(object.path), object]));
+  const isUnchanged = ({ path, declaration }: DdlMigrationChangeObject) => {
+    const before = previousByPath.get(pathKey(path));
+    if (!before) return false;
+    const { before: drops, after: creates } = dialect
+      .define(single(path, declaration))
+      .migrationSqlParts(single(path, before.declaration));
+    return !drops && !creates;
+  };
   const declaredObjects = objectsOf(definition);
   const declaredPaths = new Set(declaredObjects.map(({ path }) => pathKey(path)));
-  const declaredExtensions = dialect.define(definition).extensions;
   const previousExtensions = new Set(previous ? (dialect.define(previous).extensions ?? []) : []);
-  const rebuilt = [...rebuiltTables].sort();
+  const addedExtensions = (dialect.define(definition).extensions ?? []).filter(
+    (extension) => !previousExtensions.has(extension),
+  );
+  const droppedKeys = new Set([...droppedTables].map(dialect.tableKeyOf));
+  const recreated = (table: string) =>
+    dialect.recreatesDroppedTables && droppedKeys.has(dialect.tableKeyOf(table));
 
   return structuredClone({
     namespace,
     ...(schema === undefined ? {} : { schema }),
-    ...(declaredExtensions === undefined
-      ? {}
-      : {
-          extensions: declaredExtensions.filter((extension) => !previousExtensions.has(extension)),
-        }),
-    ...(rebuilt.length === 0 ? {} : { rebuiltTables: rebuilt }),
+    ...(addedExtensions.length === 0 ? {} : { extensions: addedExtensions }),
+    ...(droppedTables.size === 0 ? {} : { droppedTables: [...droppedTables].sort() }),
     objects: [
       ...previousObjects
         .filter(({ path }) => !declaredPaths.has(pathKey(path)))
         .map(({ path }) => ({ path, declaration: null })),
       ...declaredObjects.filter(
-        (declared) =>
-          rebuiltTables.has(asciiLower(declared.path[0])) ||
-          !previousObjects.some((before) => isUnchanged(declared, before)),
+        (declared) => recreated(declared.path[0]) || !isUnchanged(declared),
       ),
     ],
   });
+};
+
+const isStringList = (value: unknown): boolean =>
+  Array.isArray(value) && value.every((item) => typeof item === 'string');
+
+const isChangeObject = (value: unknown, fields: ReadonlySet<string>): boolean => {
+  if (typeof value !== 'object' || value === null) return false;
+  const { path, declaration } = value as { path?: unknown; declaration?: unknown };
+  if (!isStringList(path) || (path as string[]).length !== 3) return false;
+  return fields.has((path as string[])[1] ?? '') && declaration !== undefined;
+};
+
+/** Refuses a saved change that is not one, so a hand-edited or corrupt file fails by name. */
+const assertMigrationChange = (
+  change: unknown,
+  index: number,
+  fields: ReadonlySet<string>,
+): DdlMigrationChange => {
+  const { namespace, schema, extensions, droppedTables, objects } = (change ?? {}) as Record<
+    string,
+    unknown
+  >;
+  const valid =
+    typeof change === 'object' &&
+    change !== null &&
+    typeof namespace === 'string' &&
+    (schema === undefined || typeof schema === 'string') &&
+    (extensions === undefined || isStringList(extensions)) &&
+    (droppedTables === undefined || isStringList(droppedTables)) &&
+    Array.isArray(objects) &&
+    objects.every((object) => isChangeObject(object, fields));
+  if (!valid)
+    throw new DdlError('invalidDefinition', `migration change ${index} is not a saved change`);
+  return change as DdlMigrationChange;
 };
 
 /**
@@ -210,18 +261,22 @@ export const makeMigrationChangeMethods = <
 ) => ({
   migrationChangeSince: (
     previous: Definition | null,
-    rebuiltTables?: ReadonlySet<string>,
+    prismaMigrationSql?: string,
   ): DdlMigrationChange => {
     previousSpecOf(previous, spec, normalize);
-    return migrationChangeSince(previous, definition, dialect, rebuiltTables);
+    const droppedTables =
+      prismaMigrationSql === undefined ? undefined : dialect.droppedTablesOf(prismaMigrationSql);
+    return migrationChangeSince(previous, definition, dialect, droppedTables);
   },
   replayMigrationChanges: (changes: readonly DdlMigrationChange[]): Definition | null => {
-    for (const { namespace, schema } of changes)
+    changes.forEach((change, index) => {
+      const { namespace, schema } = assertMigrationChange(change, index, dialect.fields);
       previousSpecOf(
         { namespace, ...(schema === undefined ? {} : { schema }) } as unknown as Definition,
         spec,
         normalize,
       );
+    });
     const replayed = replayMigrationChanges(changes, definition, dialect);
     if (replayed) normalize(replayed);
     return replayed;
