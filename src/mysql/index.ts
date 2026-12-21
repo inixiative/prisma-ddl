@@ -1,4 +1,6 @@
+import { declarationUsesColumn } from '../declarationUsesColumn';
 import { copyPlainDefinition } from '../definitionCopy';
+import { DdlError } from '../errors';
 import { type MigrationChangeDialect, makeMigrationChangeMethods } from '../migrationChanges';
 import { managedObjectName } from '../naming';
 import { extractTableChanges, spliceDdlIntoSql } from '../prismaMigrations';
@@ -81,8 +83,11 @@ const mysqlMigrationChanges: MigrationChangeDialect<MysqlDdlDefinition> = {
   // still fold, as the definition's uniqueness check folds them.
   tableKeyOf: (table) => table,
   tableChangesOf: (sql, schema) => extractTableChanges(sql, 'mysql', schema),
-  // MySQL refuses to drop a column a managed check or index uses, so nothing is lost silently.
+  // MySQL drops a check that uses only a dropped column and refuses one that uses others, and
+  // refuses to drop a column a functional index uses. It has no IF EXISTS to make a rebuild safe
+  // after a merge, so composeMigrationSql refuses a migration that would lose a declared check.
   recreatesAfterPrismaDrops: false,
+  usesColumn: (declaration, column) => declarationUsesColumn(declaration, column, 'mysql'),
 };
 
 /** Declare MySQL 8 DDL objects managed alongside Prisma (`checkConstraints`, `expressionIndexes`). */
@@ -111,6 +116,21 @@ export const defineDdl = (input: MysqlDdlDefinition): MysqlDdlHandle => {
     previous: MysqlDdlDefinition | null,
     prismaMigrationSql = '',
   ): string => {
+    const { droppedColumns } = extractTableChanges(prismaMigrationSql, 'mysql', spec.schema);
+    for (const check of spec.checks) {
+      const column = [...(droppedColumns.get(check.table) ?? [])].find((name) =>
+        declarationUsesColumn(
+          definition.tables?.[check.table]?.checkConstraints?.[check.key],
+          name,
+          'mysql',
+        ),
+      );
+      if (column !== undefined)
+        throw new DdlError(
+          'invalidDefinition',
+          `MySQL drops check '${check.table}.${check.key}' with column '${column}'; remove the check in this migration's definition and add it again in the next`,
+        );
+    }
     const parts = migrationSqlParts(previous);
     return spliceDdlIntoSql(prismaMigrationSql, parts.before, parts.after);
   };

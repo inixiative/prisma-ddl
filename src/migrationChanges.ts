@@ -1,4 +1,3 @@
-import { declarationUsesColumn } from './declarationUsesColumn';
 import { DdlError } from './errors';
 import { assertIdentifier, assertSimpleSqlName } from './naming';
 import type { PrismaTableChanges } from './prismaMigrations';
@@ -84,6 +83,8 @@ export type MigrationChangeDialect<Definition extends DefinitionShape> = {
    * use a dropped column, again after Prisma's SQL (PostgreSQL, SQLite).
    */
   readonly recreatesAfterPrismaDrops: boolean;
+  /** Whether a declaration's SQL names a column, as the database reads it. */
+  readonly usesColumn: (declaration: unknown, column: string) => boolean;
 };
 
 const pathKey = (path: DdlMigrationChangePath): string => JSON.stringify(path);
@@ -153,7 +154,7 @@ export const replayMigrationChanges = <Definition extends DefinitionShape>(
     for (const [key, { path, declaration }] of held) {
       const table = dialect.tableKeyOf(path[0]);
       const usesDropped = (droppedColumns.get(table) ?? []).some((column) =>
-        declarationUsesColumn(declaration, column),
+        dialect.usesColumn(declaration, column),
       );
       if (cleared.has(table) || usesDropped) held.delete(key);
     }
@@ -245,7 +246,7 @@ export const migrationChangeSince = <Definition extends DefinitionShape>(
     const key = dialect.tableKeyOf(table);
     if (clearedKeys.has(key)) return true;
     return (droppedColumnsByKey.get(key) ?? []).some((column) =>
-      declarationUsesColumn(declaration, column),
+      dialect.usesColumn(declaration, column),
     );
   };
   const droppedColumnLists = [...droppedColumns].map(([table, columns]) => [

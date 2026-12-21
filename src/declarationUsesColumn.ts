@@ -1,17 +1,63 @@
-const textsOf = (value: unknown): string[] => {
-  if (typeof value === 'string') return [value];
-  if (Array.isArray(value)) return value.flatMap(textsOf);
-  if (typeof value === 'object' && value !== null) return Object.values(value).flatMap(textsOf);
-  return [];
+import { skipDelimited, skipSqlLiteralOrComment } from './sqlLex';
+
+/** The SQL a declaration carries: a check's expression, an index's `expression` and `where`, an exclusion's `elements` and `where`. */
+const sqlOf = (declaration: unknown): string[] => {
+  if (typeof declaration === 'string') return [declaration];
+  if (typeof declaration !== 'object' || declaration === null) return [];
+  const { expression, where, elements } = declaration as Record<string, unknown>;
+  return [expression, where, ...(Array.isArray(elements) ? elements : [])].filter(
+    (text): text is string => typeof text === 'string',
+  );
+};
+
+const WORD_START = /[A-Za-z_\u0080-\uffff]/;
+const WORD_PART = /[A-Za-z0-9_$\u0080-\uffff]/;
+
+/**
+ * Whether `sql` names `column` outside string literals and comments, as the dialect reads it: a
+ * PostgreSQL `"quoted"` identifier exactly, a MySQL `` `quoted` `` one in any case, a bare word in
+ * any case (erring toward yes).
+ */
+const sqlNamesColumn = (sql: string, column: string, dialect: 'postgresql' | 'mysql'): boolean => {
+  const identifierQuote = dialect === 'mysql' ? '`' : '"';
+  const lexOptions = dialect === 'mysql' ? ({ dialect: 'mysql' } as const) : {};
+  let i = 0;
+  while (i < sql.length) {
+    const ch = sql[i] ?? '';
+    if (ch === identifierQuote) {
+      const end = skipDelimited(sql, i, ch, false);
+      const name = sql
+        .slice(i + 1, end - 1)
+        .split(`${ch}${ch}`)
+        .join(ch);
+      if (dialect === 'mysql' ? name.toLowerCase() === column.toLowerCase() : name === column)
+        return true;
+      i = end;
+      continue;
+    }
+    const skipped = skipSqlLiteralOrComment(sql, i, lexOptions);
+    if (skipped !== undefined) {
+      i = skipped;
+      continue;
+    }
+    if (!WORD_START.test(ch) || WORD_PART.test(sql[i - 1] ?? '')) {
+      i++;
+      continue;
+    }
+    let end = i + 1;
+    while (end < sql.length && WORD_PART.test(sql[end] ?? '')) end++;
+    if (sql.slice(i, end).toLowerCase() === column.toLowerCase()) return true;
+    i = end;
+  }
+  return false;
 };
 
 /**
- * Whether a declaration's SQL names `column`: as a quoted identifier or as a whole word, in any case,
- * in its expression, `where` or `elements`. It errs toward yes, since PostgreSQL drops every check
- * and index that uses a dropped column: a wrong yes rebuilds an object, a wrong no would lose one.
+ * Whether a declaration's SQL names `column`. PostgreSQL drops every check and index that uses a
+ * dropped column, and MySQL every check that uses only it, so this errs toward yes.
  */
-export const declarationUsesColumn = (declaration: unknown, column: string): boolean => {
-  const escaped = column.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const word = new RegExp(`(^|[^A-Za-z0-9_$])${escaped}($|[^A-Za-z0-9_$])`, 'i');
-  return textsOf(declaration).some((text) => word.test(text));
-};
+export const declarationUsesColumn = (
+  declaration: unknown,
+  column: string,
+  dialect: 'postgresql' | 'mysql',
+): boolean => sqlOf(declaration).some((sql) => sqlNamesColumn(sql, column, dialect));

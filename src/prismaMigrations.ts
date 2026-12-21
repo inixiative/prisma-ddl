@@ -233,6 +233,12 @@ type TableEvent =
   | { readonly kind: 'dropped'; readonly table: StatementTableName }
   | { readonly kind: 'columnDropped'; readonly table: StatementTableName; readonly column: string }
   | {
+      readonly kind: 'columnRenamed';
+      readonly table: StatementTableName;
+      readonly from: string;
+      readonly to: string;
+    }
+  | {
       readonly kind: 'renamed';
       readonly from: StatementTableName;
       readonly to: StatementTableName;
@@ -245,7 +251,8 @@ const IF_EXISTS_RE = /IF\s+EXISTS\b/iy;
 
 /**
  * What one statement does to tables, in order: `DROP TABLE a, b` drops tables; an `ALTER TABLE ...
- * DROP [COLUMN] [IF EXISTS] c` clause drops a column; `ALTER TABLE a RENAME TO b` (on MySQL in any
+ * DROP [COLUMN] [IF EXISTS] c` clause drops a column and `RENAME [COLUMN] c TO d` renames one;
+ * `ALTER TABLE a RENAME TO b` (on MySQL in any
  * clause, also `RENAME AS b` or `RENAME b`) and MySQL's `RENAME TABLE a TO b, c TO d` rename one.
  */
 const tableEventsOf = (statement: string, mysql: boolean, trivia: RegExp): TableEvent[] => {
@@ -276,12 +283,21 @@ const tableEventsOf = (statement: string, mysql: boolean, trivia: RegExp): Table
         continue;
       }
       if (!reader.reads(RENAME_RE)) continue;
-      if (mysql && reader.reads(NOT_A_TABLE_RENAME_RE)) continue;
-      // PostgreSQL's `RENAME a TO b` renames a column; only `RENAME TO` renames the table.
-      if (mysql) reader.reads(TO_OR_AS_RE);
-      else if (!reader.reads(TO_RE)) continue;
-      const to = reader.readTableName();
-      if (to) events.push({ kind: 'renamed', from: table, to });
+      const renamesColumn = reader.reads(COLUMN_RE);
+      if (!renamesColumn) {
+        if (reader.reads(NOT_A_TABLE_RENAME_RE)) continue;
+        // MySQL: `RENAME [TO | AS] b`. PostgreSQL: `RENAME TO b`; its `RENAME a TO b` renames a column.
+        if (mysql) reader.reads(TO_OR_AS_RE);
+        if (mysql || reader.reads(TO_RE)) {
+          const to = reader.readTableName();
+          if (to) events.push({ kind: 'renamed', from: table, to });
+          continue;
+        }
+      }
+      const from = reader.readColumnName();
+      const to = reader.reads(TO_RE) ? reader.readColumnName() : undefined;
+      if (from !== undefined && to !== undefined)
+        events.push({ kind: 'columnRenamed', table, from, to });
     } while (reader.skipClause());
     return events;
   }
@@ -302,7 +318,8 @@ const tableEventsOf = (statement: string, mysql: boolean, trivia: RegExp): Table
  * What a Prisma migration does to tables in one schema, by the name each table had before the
  * migration. `dropped` also holds the name a table had when dropped, so a table created and dropped
  * in one migration counts. `renamed` holds tables renamed away and not then dropped.
- * `droppedColumns` holds, per table, the columns dropped from it.
+ * `droppedColumns` holds, per table, the columns dropped from it, by the name each had before the
+ * migration, following column renames in order.
  */
 export type PrismaTableChanges = {
   readonly dropped: ReadonlySet<string>;
@@ -338,6 +355,9 @@ export const extractTableChanges = (
   const dropped = new Set<string>();
   const renamed = new Set<string>();
   const droppedColumns = new Map<string, Set<string>>();
+  // Per table, each renamed column's name before the migration, so a swapped column is dropped by
+  // the name declarations use.
+  const originalColumnsOf = new Map<string, Map<string, string>>();
   for (const span of splitSqlStatements(sql, mysql ? { dialect: 'mysql' } : {})) {
     const statement = sql.slice(span.codeStart, span.end).trim();
     for (const event of tableEventsOf(statement, mysql, trivia)) {
@@ -352,9 +372,18 @@ export const extractTableChanges = (
       }
       const table = inSchema(event.table);
       if (table === undefined) continue;
+      const columnsBefore = originalColumnsOf.get(originalName(table)) ?? new Map<string, string>();
+      originalColumnsOf.set(originalName(table), columnsBefore);
+      const originalColumn = (column: string) => columnsBefore.get(column) ?? column;
+      if (event.kind === 'columnRenamed') {
+        const from = originalColumn(unquote(event.from));
+        columnsBefore.delete(unquote(event.from));
+        columnsBefore.set(unquote(event.to), from);
+        continue;
+      }
       if (event.kind === 'columnDropped') {
         const columns = droppedColumns.get(originalName(table)) ?? new Set<string>();
-        droppedColumns.set(originalName(table), columns.add(unquote(event.column)));
+        droppedColumns.set(originalName(table), columns.add(originalColumn(unquote(event.column))));
         continue;
       }
       dropped.add(table).add(originalName(table));

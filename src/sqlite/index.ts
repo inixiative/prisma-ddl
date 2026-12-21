@@ -68,6 +68,8 @@ const sqliteMigrationChanges: MigrationChangeDialect<SqliteDdlDefinition> = {
     droppedColumns: new Map(),
   }),
   recreatesAfterPrismaDrops: true,
+  // SQLite rebuilds a table instead of dropping a column, so no change records a dropped column.
+  usesColumn: () => false,
 };
 
 /** Declare SQLite DDL objects managed alongside Prisma (`expressionIndexes`). */

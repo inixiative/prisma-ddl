@@ -80,6 +80,7 @@ const postgresMigrationChanges: MigrationChangeDialect<PostgresDdlDefinition> = 
   tableKeyOf: (table) => table,
   tableChangesOf: (sql, schema) => extractTableChanges(sql, 'postgresql', schema),
   recreatesAfterPrismaDrops: true,
+  usesColumn: (declaration, column) => declarationUsesColumn(declaration, column, 'postgresql'),
 };
 
 /** Whether Prisma's SQL removed the declared object at `table`, `field`, `key`. */
@@ -183,7 +184,7 @@ export const defineDdl = (input: PostgresDdlDefinition): PostgresDdlHandle => {
       if (dropped.has(table)) return true;
       const declaration = tables?.[table]?.[field]?.[key];
       return [...(droppedColumns.get(table) ?? [])].some((column) =>
-        declarationUsesColumn(declaration, column),
+        declarationUsesColumn(declaration, column, 'postgresql'),
       );
     };
   };
