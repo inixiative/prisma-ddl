@@ -22,6 +22,18 @@ Subpath entry points:
 Engine settings, read and changed through `engineGlobals` from `@inixiative/globals`:
 `prismaDdl.concurrentIndexes`, `prismaDdl.stagedCheckValidation`.
 
+## Command: `prisma-ddl`
+
+Each command is Prisma's, by the same name and flags, with the managed DDL around it (README, Commands). It is built on the handle methods below and adds no operation of its own.
+
+| Command | Handle methods it runs |
+| --- | --- |
+| `prisma-ddl db push` | `ensureExtensions` (PostgreSQL), then after Prisma `sync` and `verify` |
+| `prisma-ddl migrate dev` | `replayMigrationChanges`, `migrationSqlParts`, `composeMigrationSql`, `migrationChangeSince`, `verify` |
+| `prisma-ddl migrate deploy` | `prebuildConcurrentPrismaIndexes` (PostgreSQL), then after Prisma `verify` |
+| `prisma-ddl migrate status` | `verify` |
+| `prisma-ddl migrate diff` | `replayMigrationChanges`, `migrationSqlParts`, `composeMigrationSql`, `migrationChangeSince`; from the database, `verify` |
+
 ## Handle methods (`PostgresDdlHandle`, `MysqlDdlHandle`, `SqliteDdlHandle`)
 
 | Verb | Method | Dialects | What it does |
