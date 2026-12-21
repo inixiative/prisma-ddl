@@ -448,6 +448,20 @@ describe('a table Prisma dropped', () => {
     expect(invoice.migrationSqlParts(replayed)).toEqual(nothingToWrite);
   });
 
+  test('keeps `Invoice`’s index when another branch’s `invoice` with the same key is dropped', () => {
+    const index = { expressionIndexes: { emailLower: { expression: '(lower(`email`))' } } };
+    const at = (table: string) => defineMysqlDdl({ namespace: 'app', tables: { [table]: index } });
+    const empty = defineMysqlDdl({ namespace: 'app' });
+    const a = at('Invoice').migrationChangeSince(null);
+    const b = at('invoice').migrationChangeSince(null);
+    const dropLower = at('Invoice').migrationChangeSince(
+      at('Invoice').definition,
+      'DROP TABLE `invoice`;',
+    );
+    const replayed = empty.replayMigrationChanges([a, b, dropLower]);
+    expect(at('Invoice').migrationSqlParts(replayed)).toEqual(nothingToWrite);
+  });
+
   test('refuses one MySQL index key on two tables that differ only in case, as before', () => {
     const table = { expressionIndexes: { x: { expression: '(lower(`a`))' } } };
     expect(() => defineMysqlDdl({ namespace: 'app', tables: { T: table, t: table } })).toThrow(

@@ -75,7 +75,8 @@ const mysqlMigrationChanges: MigrationChangeDialect<MysqlDdlDefinition> = {
   fields: MYSQL_TABLE_KEYS,
   objectNameOf: (namespace, table, key) =>
     managedObjectName(namespace, table, key, MYSQL_MAX_IDENTIFIER_BYTES),
-  claimsOf: mysqlNameClaimsOf,
+  claimsOf: (field, table, objectName) =>
+    mysqlNameClaimsOf(field, table, objectName, { exactTable: true }),
   // MySQL on Unix keeps table names' case, and Prisma writes each table as the database names it.
   tableKeyOf: (table) => table,
   droppedTablesOf: (sql, schema) => extractDroppedTables(sql, 'mysql', schema),
