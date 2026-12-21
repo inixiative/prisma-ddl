@@ -1,4 +1,5 @@
 import { DdlError } from './errors';
+import { assertIdentifier, assertSimpleSqlName } from './naming';
 import { previousSpecOf } from './reconcile';
 import type { MigrationSqlParts } from './types';
 
@@ -285,8 +286,12 @@ export const makeMigrationChangeMethods = <
       previousSpecOf(scope as unknown as Definition, spec, normalize);
       // Each saved declaration on its own, so one a later change overwrites is checked too.
       for (const { path, declaration } of objects) {
-        if (declaration === null) continue;
         const [table, field, name] = path;
+        if (declaration === null) {
+          assertIdentifier('table name', table);
+          assertSimpleSqlName(`tables.${table}.${field} key`, name);
+          continue;
+        }
         normalize({
           ...scope,
           tables: { [table]: { [field]: { [name]: declaration } } },

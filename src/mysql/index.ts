@@ -76,8 +76,8 @@ const mysqlMigrationChanges: MigrationChangeDialect<MysqlDdlDefinition> = {
   objectNameOf: (namespace, table, key) =>
     managedObjectName(namespace, table, key, MYSQL_MAX_IDENTIFIER_BYTES),
   claimsOf: mysqlNameClaimsOf,
-  // Prisma writes a table as its schema spells it, and MySQL on Unix keeps table names' case.
-  tableKeyOf: (table) => table,
+  // Table names compare without case, as the claims do; a definition cannot hold two that differ only in case.
+  tableKeyOf: (table) => table.toLowerCase(),
   droppedTablesOf: (sql, schema) => extractDroppedTables(sql, 'mysql', schema),
   recreatesDroppedTables: false,
 };

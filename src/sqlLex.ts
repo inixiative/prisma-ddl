@@ -4,8 +4,8 @@ export type SqlStatementSpan = {
   readonly end: number;
 };
 
-const skipLineComment = (sql: string, start: number): number => {
-  let i = start + 2;
+const skipLineComment = (sql: string, start: number, delimiterLength: number): number => {
+  let i = start + delimiterLength;
   while (i < sql.length && sql[i] !== '\n') i++;
   return i;
 };
@@ -102,8 +102,13 @@ export const splitSqlStatements = (
     const ch = sql[i] ?? '';
     const next = sql[i + 1];
 
-    if ((ch === '-' && next === '-') || (mysql && ch === '#')) {
-      i = skipLineComment(sql, i);
+    // MySQL starts a `--` comment only before whitespace or the end.
+    if (ch === '-' && next === '-' && (!mysql || /^\s?$/.test(sql[i + 2] ?? ''))) {
+      i = skipLineComment(sql, i, 2);
+      continue;
+    }
+    if (mysql && ch === '#') {
+      i = skipLineComment(sql, i, 1);
       continue;
     }
     if (ch === '/' && next === '*') {

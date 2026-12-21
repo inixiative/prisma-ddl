@@ -153,35 +153,84 @@ export const analyzePrismaMigrationSql = (
 };
 
 const DROP_TABLE_HEAD_RE = /^DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?/i;
-const LISTED_NAME_RE = new RegExp(`${QUALIFIED_NAME}\\s*(,\\s*)?`, 'y');
+const POSTGRES_TRIVIA_RE = /(?:\s+|--[^\n]*|\/\*[\s\S]*?\*\/)*/y;
+const MYSQL_TRIVIA_RE = /(?:\s+|--(?=\s|$)[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/)*/y;
+const QUOTED_NAME_RE = /"(?:""|[^"])*"|`(?:``|[^`])*`/y;
+const UNQUOTED_NAME_RE = /[^\s,;.()"`]+/y;
+
+type DroppedTableName = { readonly qualifier?: string; readonly table: string };
+
+/** The names a `DROP TABLE` lists after its head, read token by token so comments and any identifier fit. */
+const readDroppedTableNames = (
+  statement: string,
+  start: number,
+  trivia: RegExp,
+): DroppedTableName[] => {
+  let at = start;
+  const skipTrivia = () => {
+    trivia.lastIndex = at;
+    trivia.exec(statement);
+    at = trivia.lastIndex;
+  };
+  const readName = (): string | undefined => {
+    for (const pattern of [QUOTED_NAME_RE, UNQUOTED_NAME_RE]) {
+      pattern.lastIndex = at;
+      const match = pattern.exec(statement);
+      if (!match) continue;
+      at = pattern.lastIndex;
+      return match[0];
+    }
+    return undefined;
+  };
+
+  const names: DroppedTableName[] = [];
+  while (at < statement.length) {
+    skipTrivia();
+    const first = readName();
+    if (first === undefined) break;
+    skipTrivia();
+    if (statement[at] === '.') {
+      at++;
+      skipTrivia();
+      const table = readName();
+      if (table === undefined) break;
+      names.push({ qualifier: first, table });
+      skipTrivia();
+    } else {
+      names.push({ table: first });
+    }
+    if (statement[at] !== ',') break;
+    at++;
+  }
+  return names;
+};
 
 /**
  * Tables in `schema` a PostgreSQL or MySQL Prisma migration drops (`DROP TABLE`, one name or a
  * list), as the database names them. An unqualified name is in `schema`; a drop in another schema
- * is not counted.
+ * is not counted. A MySQL definition with no `schema` cannot tell which database a qualified name
+ * is in, so one throws.
  */
 export const extractDroppedTables = (
   sql: string,
   dialect: 'postgresql' | 'mysql',
   schema: string | undefined,
 ): ReadonlySet<string> => {
-  const unquote = dialect === 'postgresql' ? unquotePostgresIdentifier : unquoteIdentifier;
-  const spans = splitSqlStatements(sql, dialect === 'mysql' ? { dialect: 'mysql' } : {});
+  const mysql = dialect === 'mysql';
+  const unquote = mysql ? unquoteIdentifier : unquotePostgresIdentifier;
+  const trivia = mysql ? MYSQL_TRIVIA_RE : POSTGRES_TRIVIA_RE;
   const dropped = new Set<string>();
-  for (const span of spans) {
+  for (const span of splitSqlStatements(sql, mysql ? { dialect: 'mysql' } : {})) {
     const statement = sql.slice(span.codeStart, span.end).trim();
     const head = DROP_TABLE_HEAD_RE.exec(statement);
     if (!head) continue;
-    LISTED_NAME_RE.lastIndex = head[0].length;
-    for (
-      let name = LISTED_NAME_RE.exec(statement);
-      name?.[2];
-      name = LISTED_NAME_RE.exec(statement)
-    ) {
-      const qualifier = name[1] === undefined ? undefined : unquote(name[1]);
-      if (qualifier === undefined || schema === undefined || qualifier === schema)
-        dropped.add(unquote(name[2]));
-      if (!name[3]) break;
+    for (const { qualifier, table } of readDroppedTableNames(statement, head[0].length, trivia)) {
+      if (qualifier !== undefined && schema === undefined)
+        throw new DdlError(
+          'invalidDefinition',
+          `DROP TABLE ${qualifier}.${table} names a database; give the definition its schema to read it`,
+        );
+      if (qualifier === undefined || unquote(qualifier) === schema) dropped.add(unquote(table));
     }
   }
   return dropped;

@@ -418,30 +418,47 @@ describe('a table Prisma dropped', () => {
     ).toEqual(['User']);
   });
 
-  test('is read from MySQL SQL with escapes, lists and other tables’ case', () => {
+  test('is read from MySQL SQL as MySQL reads it', () => {
     const empty = defineMysqlDdl({ namespace: 'test' });
     const drops = (sql: string) => empty.migrationChangeSince(null, sql).droppedTables;
     expect(
       drops("ALTER TABLE `U` ADD COLUMN `n` VARCHAR(20) DEFAULT 'O\\'Reilly';\nDROP TABLE `T`;"),
     ).toEqual(['T']);
     expect(drops('# a comment\nDROP TABLE `A`, `B` ;')).toEqual(['A', 'B']);
-    expect(drops('DROP TABLE `t`;')).toEqual(['t']);
+    expect(drops('#\nDROP TABLE `T`;')).toEqual(['T']);
+    expect(drops('SELECT 1--1;\nDROP TABLE `T`;')).toEqual(['T']);
+    expect(() => drops('DROP TABLE `other`.`T`;')).toThrow(/give the definition its schema/);
+    const inApp = defineMysqlDdl({ namespace: 'test', schema: 'app' });
+    expect(
+      inApp.migrationChangeSince(null, 'DROP TABLE `app`.`A`, `other`.`B`;').droppedTables,
+    ).toEqual(['A']);
+  });
+
+  test('compares MySQL table names without case, and refuses two that differ only in case', () => {
     const withT = defineMysqlDdl({
       namespace: 'test',
       tables: { T: { checkConstraints: checks('a') } },
     });
+    const empty = defineMysqlDdl({ namespace: 'test' });
     const replayed = withT.replayMigrationChanges([
       withT.migrationChangeSince(null),
       empty.migrationChangeSince(null, 'DROP TABLE `t`;'),
     ]);
-    expect(replayed?.tables).toEqual(withT.definition.tables);
+    expect(replayed?.tables).toEqual({});
+    expect(() =>
+      defineMysqlDdl({
+        namespace: 'test',
+        tables: { T: { checkConstraints: checks('a') }, t: { checkConstraints: checks('b') } },
+      }),
+    ).toThrow(/differ only in case/);
   });
 
-  test('lists every table of a PostgreSQL drop list', () => {
-    expect(
-      define({}).migrationChangeSince(null, 'DROP TABLE "A" , "public"."B", "other"."C";')
-        .droppedTables,
-    ).toEqual(['A', 'B']);
+  test('lists every table of a PostgreSQL drop list, whole names only', () => {
+    const drops = (sql: string) => define({}).migrationChangeSince(null, sql).droppedTables;
+    expect(drops('DROP TABLE "A" , "public"."B", "other"."C";')).toEqual(['A', 'B']);
+    expect(drops('DROP TABLE "A", /* retired */ "B" CASCADE;')).toEqual(['A', 'B']);
+    expect(drops('DROP TABLE té;')).toEqual(['té']);
+    expect(drops('DROP TABLE IF EXISTS Upper -- gone\n, "Kept";')).toEqual(['Kept', 'upper']);
   });
 
   test('only matches its own name on PostgreSQL, where case counts', () => {
@@ -465,13 +482,21 @@ describe('a saved file that is not a change', () => {
     { namespace: 'test', objects: [{ path: ['T', 'checkConstraint', 'a'], declaration: null }] },
     { namespace: 'test', droppedTables: 'T', objects: [] },
     { namespace: 'test', rebuiltTables: ['T'], objects: [] },
+    { namespace: 'test', objects: [{ path: ['', 'checkConstraints', 'a'], declaration: null }] },
+    {
+      namespace: 'test',
+      objects: [{ path: ['T', 'checkConstraints', 'bad key'], declaration: null }],
+    },
   ];
-  test.each(corrupt.map((change) => [change]))('is refused by name: %j', (change) => {
+  test('names which change is broken', () => {
+    expect(() =>
+      ddl.replayMigrationChanges([ddl.migrationChangeSince(null), null as never]),
+    ).toThrow('migration change 1 is not a saved change');
+  });
+
+  test.each(corrupt.map((change) => [change]))('is refused: %j', (change) => {
     expect(() => ddl.replayMigrationChanges([change as never])).toThrow(
-      expect.objectContaining({
-        code: 'invalidDefinition',
-        message: expect.stringContaining('migration change 0'),
-      }),
+      expect.objectContaining({ code: 'invalidDefinition' }),
     );
   });
 });
