@@ -476,7 +476,7 @@ All three dialects are tested end to end through `prisma migrate deploy`: Postgr
 
 ### `migrationChangeSince(previous)` and `replayMigrationChanges(changes)`
 
-**What it covers.** Every change made through the definition (adding, changing and removing checks, expression indexes and exclusions), across merged branches and deleted unapplied migrations, and what Prisma's own SQL does to those objects: a dropped table, a dropped or retyped column, a SQLite rebuild. Migrations edited by hand to rename, swap or replace tables and columns are followed where the SQL makes the result clear, and are otherwise not tracked. Run `verifyOrThrow` after `prisma migrate deploy`: it fails on any managed object that is missing, drifted or orphaned, whatever caused it.
+**What it covers.** Every change made through the definition (adding, changing and removing checks, expression indexes and exclusions), across merged branches and deleted unapplied migrations, and what Prisma's own SQL does to those objects: a dropped table, a dropped or retyped column, a SQLite rebuild. Migrations edited by hand to rename, swap or replace tables and columns are followed where the SQL makes the result clear, and are otherwise not tracked. Run `verifyOrThrow` after `prisma migrate deploy`: it fails on any managed object that is missing, drifted or orphaned, whatever caused it. Two branches that each add an object under the same key both write its create, as two branches adding one Prisma index do; the key conflicts in the definition when they merge, and the later branch's migration is written again from the merged history.
 
 `migrationChangeSince(previous, prismaMigrationSql?)` returns what turns `previous` into the current definition, as plain JSON to save with the migration:
 
