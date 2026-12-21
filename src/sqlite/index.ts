@@ -62,8 +62,7 @@ const sqliteMigrationChanges: MigrationChangeDialect<SqliteDdlDefinition> = {
   claimsOf: sqliteNameClaimsOf,
   tableKeyOf: asciiLower,
   // A renamed SQLite table keeps its indexes, and SQLite drops an index by name alone.
-  tableChangesOf: (sql) => ({ dropped: extractRebuiltSqliteTables(sql), renamed: new Set() }),
-  recreatesDroppedTables: true,
+  tableChangesOf: (sql) => ({ cleared: extractRebuiltSqliteTables(sql), renamed: new Set() }),
 };
 
 /** Declare SQLite DDL objects managed alongside Prisma (`expressionIndexes`). */

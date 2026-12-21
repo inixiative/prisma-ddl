@@ -204,6 +204,9 @@ const makeTableNameReader = (
   const skipClause = (): boolean => {
     let depth = 0;
     while (at < statement.length) {
+      const before = at;
+      skipTrivia();
+      if (at > before) continue;
       const ch = statement[at] ?? '';
       if (ch === "'" || ch === '"' || ch === '`') {
         at = skipDelimited(statement, at, ch, backslashEscapes && ch !== '`');
@@ -219,61 +222,83 @@ const makeTableNameReader = (
   return { readTableName, reads, skipClause };
 };
 
-/** `DROP TABLE a, b`: every name listed. */
-const droppedTableNames = (statement: string, start: number, trivia: RegExp) => {
-  const reader = makeTableNameReader(statement, start, trivia);
-  const names: StatementTableName[] = [];
-  for (let name = reader.readTableName(); name; name = reader.readTableName()) {
-    names.push(name);
-    if (!reader.reads(/,/y)) break;
-  }
-  return names;
-};
+type TableEvent =
+  | { readonly kind: 'cleared'; readonly table: StatementTableName }
+  | {
+      readonly kind: 'renamed';
+      readonly from: StatementTableName;
+      readonly to: StatementTableName;
+    };
+
+const DROP_RE = /DROP\b/iy;
+const NOT_A_COLUMN_DROP_RE = /(?:CONSTRAINT|INDEX|KEY|CHECK|PRIMARY|FOREIGN)\b/iy;
 
 /**
- * Every table a statement renames away: PostgreSQL's `ALTER TABLE a RENAME TO b`; MySQL's
- * `ALTER TABLE a ..., RENAME [TO | AS] b` in any clause (not a column, index or key rename), and
- * `RENAME TABLE a TO b, c TO d`.
+ * What one statement does to tables, in order: `DROP TABLE a, b` and an `ALTER TABLE ... DROP
+ * [COLUMN]` clear a table's managed objects (PostgreSQL drops the checks and indexes on a dropped
+ * column; MySQL refuses to drop one a check uses); `ALTER TABLE a RENAME TO b` (on MySQL in any
+ * clause, also `RENAME AS b` or `RENAME b`) and MySQL's `RENAME TABLE a TO b, c TO d` rename one.
  */
-const renamedTableNames = (statement: string, mysql: boolean, trivia: RegExp) => {
+const tableEventsOf = (statement: string, mysql: boolean, trivia: RegExp): TableEvent[] => {
+  const drop = DROP_TABLE_HEAD_RE.exec(statement);
+  if (drop) {
+    const reader = makeTableNameReader(statement, drop[0].length, trivia, mysql);
+    const events: TableEvent[] = [];
+    for (let table = reader.readTableName(); table; table = reader.readTableName()) {
+      events.push({ kind: 'cleared', table });
+      if (!reader.reads(/,/y)) break;
+    }
+    return events;
+  }
   const alter = ALTER_TABLE_NAME_HEAD_RE.exec(statement);
   if (alter) {
     const reader = makeTableNameReader(statement, alter[0].length, trivia, mysql);
-    const name = reader.readTableName();
-    if (!name) return [];
+    const table = reader.readTableName();
+    if (!table) return [];
+    const events: TableEvent[] = [];
     do {
+      if (reader.reads(DROP_RE)) {
+        if (!reader.reads(NOT_A_COLUMN_DROP_RE)) events.push({ kind: 'cleared', table });
+        continue;
+      }
       if (!reader.reads(RENAME_RE)) continue;
       if (mysql && reader.reads(NOT_A_TABLE_RENAME_RE)) continue;
       // PostgreSQL's `RENAME a TO b` renames a column; only `RENAME TO` renames the table.
       if (mysql) reader.reads(TO_OR_AS_RE);
       else if (!reader.reads(TO_RE)) continue;
-      if (reader.readTableName()) return [name];
+      const to = reader.readTableName();
+      if (to) events.push({ kind: 'renamed', from: table, to });
     } while (reader.skipClause());
-    return [];
+    return events;
   }
   const rename = mysql ? RENAME_TABLE_HEAD_RE.exec(statement) : null;
   if (!rename) return [];
   const reader = makeTableNameReader(statement, rename[0].length, trivia, mysql);
-  const names: StatementTableName[] = [];
-  for (let name = reader.readTableName(); name; name = reader.readTableName()) {
-    if (!reader.reads(TO_RE) || !reader.readTableName()) break;
-    names.push(name);
+  const events: TableEvent[] = [];
+  for (let from = reader.readTableName(); from; from = reader.readTableName()) {
+    const to = reader.reads(TO_RE) ? reader.readTableName() : undefined;
+    if (!to) break;
+    events.push({ kind: 'renamed', from, to });
     if (!reader.reads(/,/y)) break;
   }
-  return names;
+  return events;
 };
 
-/** What a Prisma migration does to tables in one schema: the ones it drops, and the ones it renames away. */
+/**
+ * What a Prisma migration does to tables in one schema. `cleared`: tables whose managed objects its
+ * SQL removed, by the name each had before the migration and the name it had when cleared.
+ * `renamed`: tables renamed away, by the name they had before, unless the migration then cleared them.
+ */
 export type PrismaTableChanges = {
-  readonly dropped: ReadonlySet<string>;
+  readonly cleared: ReadonlySet<string>;
   readonly renamed: ReadonlySet<string>;
 };
 
 /**
- * Tables in `schema` a PostgreSQL or MySQL Prisma migration drops (`DROP TABLE`, one name or a
- * list) or renames away, as the database names them. An unqualified name is in `schema`; one in
- * another schema is not counted. A MySQL definition with no `schema` cannot tell which database a
- * qualified name is in, so one throws.
+ * The tables in `schema` a PostgreSQL or MySQL Prisma migration clears or renames away, as the
+ * database names them, following renames in order (a table renamed away and then dropped is
+ * cleared). An unqualified name is in `schema`; one in another schema is not counted. A MySQL
+ * definition with no `schema` cannot tell which database a qualified name is in, so one throws.
  */
 export const extractTableChanges = (
   sql: string,
@@ -291,17 +316,29 @@ export const extractTableChanges = (
       );
     return qualifier === undefined || unquote(qualifier) === schema ? unquote(table) : undefined;
   };
-  const dropped = new Set<string>();
+  const originalNameOf = new Map<string, string>();
+  const originalName = (table: string) => originalNameOf.get(table) ?? table;
+  const cleared = new Set<string>();
   const renamed = new Set<string>();
   for (const span of splitSqlStatements(sql, mysql ? { dialect: 'mysql' } : {})) {
     const statement = sql.slice(span.codeStart, span.end).trim();
-    const drop = DROP_TABLE_HEAD_RE.exec(statement);
-    const names = drop ? droppedTableNames(statement, drop[0].length, trivia) : [];
-    for (const table of names.map(inSchema)) if (table !== undefined) dropped.add(table);
-    for (const table of renamedTableNames(statement, mysql, trivia).map(inSchema))
-      if (table !== undefined) renamed.add(table);
+    for (const event of tableEventsOf(statement, mysql, trivia)) {
+      if (event.kind === 'cleared') {
+        const table = inSchema(event.table);
+        if (table === undefined) continue;
+        cleared.add(table).add(originalName(table));
+        renamed.delete(originalName(table));
+        continue;
+      }
+      const from = inSchema(event.from);
+      const to = inSchema(event.to);
+      if (from === undefined) continue;
+      renamed.add(originalName(from));
+      if (to !== undefined) originalNameOf.set(to, originalName(from));
+      originalNameOf.delete(from);
+    }
   }
-  return { dropped, renamed };
+  return { cleared, renamed };
 };
 
 /** Detect tables rebuilt via SQLite `RedefineTables` (`DROP TABLE` or `ALTER TABLE ... RENAME TO`, SQLite ASCII case-insensitive). */

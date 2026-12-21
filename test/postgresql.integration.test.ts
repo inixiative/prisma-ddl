@@ -474,6 +474,45 @@ describe('PostgreSQL + Prisma 7.10.1 live integration', () => {
       // Prisma migrate diff reports 0 drift!
       const verifyDrift = project.prisma([...DIFF_AGAINST_DATABASE, '--exit-code'], baseUrl);
       expect(verifyDrift.code).toBe(0);
+
+      // A column Prisma drops takes its checks with it; the managed ones come back.
+      const withAmount = (amount: string) =>
+        SCHEMA_V1.replace('amount   Int', `amount   ${amount}`);
+      const ddlV3 = defineDdl({
+        ...ddlV2.definition,
+        tables: {
+          ...ddlV2.definition.tables,
+          Invoice: {
+            ...ddlV2.definition.tables?.Invoice,
+            checkConstraints: { nonzero: '"amount"::text <> \'0\'' },
+          },
+        },
+      });
+      project.writeSchema(withAmount('String?'));
+      const toText = project.prisma([...DIFF_AGAINST_DATABASE, '--script'], baseUrl);
+      expect(toText.code).toBe(0);
+      project.writeMigration(
+        '2_amount_text',
+        ddlV3.composeMigrationSql(ddlV2.definition, toText.out),
+        'postgresql',
+      );
+      expect(project.prisma(['migrate', 'deploy'], baseUrl).code).toBe(0);
+      await ddlV3.verifyOrThrow(conn);
+
+      project.writeSchema(withAmount('Int?'));
+      const toInt = project.prisma([...DIFF_AGAINST_DATABASE, '--script'], baseUrl);
+      expect(toInt.out).toContain('DROP COLUMN "amount"');
+      expect(ddlV3.migrationChangeSince(ddlV3.definition, toInt.out).clearedTables).toEqual([
+        'Invoice',
+      ]);
+      project.writeMigration(
+        '3_amount_int',
+        ddlV3.composeMigrationSql(ddlV3.definition, toInt.out),
+        'postgresql',
+      );
+      expect(project.prisma(['migrate', 'deploy'], baseUrl).code).toBe(0);
+      await ddlV3.verifyOrThrow(conn);
+      expect(project.prisma([...DIFF_AGAINST_DATABASE, '--exit-code'], baseUrl).code).toBe(0);
     } finally {
       project.remove();
     }

@@ -239,7 +239,7 @@ describe('a SQLite table Prisma rebuilt', () => {
     const base = sqlite().replayMigrationChanges([first]);
     const addB = sqlite('a', 'b').migrationChangeSince(base);
     const rebuild = sqlite('a').migrationChangeSince(base, rebuildUser);
-    expect(rebuild.droppedTables).toEqual(['user']);
+    expect(rebuild.clearedTables).toEqual(['user']);
     expect(rebuild.objects.map(({ path }) => path[2])).toEqual(['a']);
 
     const merged = sqlite().replayMigrationChanges([first, addB, rebuild]);
@@ -385,7 +385,7 @@ describe('a table Prisma dropped', () => {
       user().replayMigrationChanges([pgBase]),
       'DROP TABLE "T";',
     );
-    expect(dropTable.droppedTables).toEqual(['T']);
+    expect(dropTable.clearedTables).toEqual(['T']);
     const merged = user().replayMigrationChanges([pgBase, addCheck, dropTable]);
     expect(merged?.tables).toEqual({});
 
@@ -406,21 +406,21 @@ describe('a table Prisma dropped', () => {
     const first = inApp.migrationChangeSince(null);
     const previous = inApp.replayMigrationChanges([first]);
     expect(inApp.migrationChangeSince(previous, 'DROP TABLE "public"."User";')).not.toHaveProperty(
-      'droppedTables',
+      'clearedTables',
     );
     const ownDrop = inApp.migrationChangeSince(previous, 'DROP TABLE "app"."User";');
-    expect(ownDrop.droppedTables).toEqual(['User']);
+    expect(ownDrop.clearedTables).toEqual(['User']);
     expect(
       defineDdl({ namespace: 'test', schema: 'app' }).migrationChangeSince(
         previous,
         'DROP TABLE "User";',
-      ).droppedTables,
+      ).clearedTables,
     ).toEqual(['User']);
   });
 
   test('is read from MySQL SQL as MySQL reads it', () => {
     const empty = defineMysqlDdl({ namespace: 'test' });
-    const drops = (sql: string) => empty.migrationChangeSince(null, sql).droppedTables;
+    const drops = (sql: string) => empty.migrationChangeSince(null, sql).clearedTables;
     expect(
       drops("ALTER TABLE `U` ADD COLUMN `n` VARCHAR(20) DEFAULT 'O\\'Reilly';\nDROP TABLE `T`;"),
     ).toEqual(['T']);
@@ -430,7 +430,7 @@ describe('a table Prisma dropped', () => {
     expect(() => drops('DROP TABLE `other`.`T`;')).toThrow(/give the definition its schema/);
     const inApp = defineMysqlDdl({ namespace: 'test', schema: 'app' });
     expect(
-      inApp.migrationChangeSince(null, 'DROP TABLE `app`.`A`, `other`.`B`;').droppedTables,
+      inApp.migrationChangeSince(null, 'DROP TABLE `app`.`A`, `other`.`B`;').clearedTables,
     ).toEqual(['A']);
   });
 
@@ -470,7 +470,7 @@ describe('a table Prisma dropped', () => {
   });
 
   test('lists every table of a PostgreSQL drop list, whole names only', () => {
-    const drops = (sql: string) => define({}).migrationChangeSince(null, sql).droppedTables;
+    const drops = (sql: string) => define({}).migrationChangeSince(null, sql).clearedTables;
     expect(drops('DROP TABLE "A" , "public"."B", "other"."C";')).toEqual(['A', 'B']);
     expect(drops('DROP TABLE "A", /* retired */ "B" CASCADE;')).toEqual(['A', 'B']);
     expect(drops('DROP TABLE té;')).toEqual(['té']);
@@ -497,7 +497,7 @@ describe('a saved file that is not a change', () => {
     { namespace: 'test', objects: [null] },
     { namespace: 'test', objects: [{ path: 'T', declaration: null }] },
     { namespace: 'test', objects: [{ path: ['T', 'checkConstraint', 'a'], declaration: null }] },
-    { namespace: 'test', droppedTables: 'T', objects: [] },
+    { namespace: 'test', clearedTables: 'T', objects: [] },
     { namespace: 'test', rebuiltTables: ['T'], objects: [] },
     { namespace: 'test', objects: [{ path: ['', 'checkConstraints', 'a'], declaration: null }] },
     {
@@ -612,5 +612,78 @@ describe('a table Prisma renamed', () => {
     expect(
       at().migrationChangeSince(null, 'ALTER TABLE "T" RENAME COLUMN "a" TO "b";'),
     ).not.toHaveProperty('renamedTables');
+  });
+});
+
+describe('a column Prisma drops', () => {
+  // Prisma 7.10.1's SQL for changing `Invoice.amount` from `String?` to `Int?`.
+  const retype = 'ALTER TABLE "Invoice" DROP COLUMN "amount",\nADD COLUMN "amount" INTEGER;';
+  const invoice = defineDdl({
+    namespace: 'app',
+    tables: { Invoice: { checkConstraints: { positive: '"amount"::text <> \'0\'' } } },
+  });
+
+  test('has its table’s managed objects dropped first and created again after, on PostgreSQL', () => {
+    const sql = invoice.composeMigrationSql(invoice.definition, retype);
+    const [before, after] = sql.split(retype);
+    expect(before).toContain('DROP CONSTRAINT IF EXISTS "ixddl_app_Invoice$positive"');
+    expect(after).toContain('ADD CONSTRAINT "ixddl_app_Invoice$positive"');
+  });
+
+  test('is recorded, so replay holds the object composeMigrationSql created again', () => {
+    const first = invoice.migrationChangeSince(null);
+    const retyped = invoice.migrationChangeSince(invoice.replayMigrationChanges([first]), retype);
+    expect(retyped.clearedTables).toEqual(['Invoice']);
+    expect(retyped.objects.map(({ path }) => path.join('.'))).toEqual([
+      'Invoice.checkConstraints.positive',
+    ]);
+    expect(invoice.migrationSqlParts(invoice.replayMigrationChanges([first, retyped]))).toEqual(
+      nothingToWrite,
+    );
+  });
+
+  test('is read on MySQL too, and a dropped key or check is not a dropped column', () => {
+    const mysql = defineMysqlDdl({
+      namespace: 'app',
+      tables: { Invoice: { checkConstraints: { positive: '`amount` > 0' } } },
+    });
+    const sql = mysql.composeMigrationSql(mysql.definition, 'ALTER TABLE `Invoice` DROP `amount`;');
+    expect(sql.indexOf('DROP CHECK')).toBeLessThan(sql.indexOf('DROP `amount`'));
+    expect(sql.indexOf('ADD CONSTRAINT')).toBeGreaterThan(sql.indexOf('DROP `amount`'));
+    for (const statement of [
+      'ALTER TABLE `Invoice` DROP INDEX `a`;',
+      'ALTER TABLE `Invoice` DROP CHECK `b`, DROP FOREIGN KEY `c`;',
+    ])
+      expect(mysql.migrationChangeSince(mysql.definition, statement)).not.toHaveProperty(
+        'clearedTables',
+      );
+  });
+});
+
+describe('table changes read in order', () => {
+  test('a comment with a quote between clauses hides nothing', () => {
+    const renames = defineMysqlDdl({ namespace: 'app' }).migrationChangeSince(
+      null,
+      "ALTER TABLE Invoice ADD COLUMN tag VARCHAR(30)\n  /* customer's tag */, RENAME TO Bill;",
+    ).renamedTables;
+    expect(renames).toEqual(['Invoice']);
+  });
+
+  test('a table swapped out and then dropped is cleared, not stranded', () => {
+    const at = (table?: string) =>
+      defineDdl({
+        namespace: 'app',
+        ...(table === undefined
+          ? {}
+          : { tables: { [table]: { checkConstraints: { positive: '"amount" > 0' } } } }),
+      });
+    const addCheck = at('Invoice').migrationChangeSince(null);
+    const swap = at().migrationChangeSince(
+      null,
+      'ALTER TABLE "Invoice" RENAME TO "Invoice_old";\nALTER TABLE "Invoice_new" RENAME TO "Invoice";\nDROP TABLE "Invoice_old";',
+    );
+    expect(swap.renamedTables).toEqual(['Invoice_new']);
+    expect(swap.clearedTables).toEqual(['Invoice', 'Invoice_old']);
+    expect(at().replayMigrationChanges([addCheck, swap])?.tables).toEqual({});
   });
 });
