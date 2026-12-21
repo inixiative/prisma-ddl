@@ -61,7 +61,8 @@ const sqliteMigrationChanges: MigrationChangeDialect<SqliteDdlDefinition> = {
     managedObjectName(namespace, table, key, SQLITE_MAX_IDENTIFIER_BYTES),
   claimsOf: sqliteNameClaimsOf,
   tableKeyOf: asciiLower,
-  droppedTablesOf: (sql) => extractRebuiltSqliteTables(sql),
+  // A renamed SQLite table keeps its indexes, and SQLite drops an index by name alone.
+  tableChangesOf: (sql) => ({ dropped: extractRebuiltSqliteTables(sql), renamed: new Set() }),
   recreatesDroppedTables: true,
 };
 

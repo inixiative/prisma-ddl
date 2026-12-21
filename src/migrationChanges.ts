@@ -1,5 +1,6 @@
 import { DdlError } from './errors';
 import { assertIdentifier, assertSimpleSqlName } from './naming';
+import type { PrismaTableChanges } from './prismaMigrations';
 import { previousSpecOf } from './reconcile';
 import type { MigrationSqlParts } from './types';
 
@@ -27,6 +28,11 @@ export type DdlMigrationChange = {
    * created again on it.
    */
   readonly droppedTables?: readonly string[];
+  /**
+   * Tables the migration's Prisma SQL renamed away (PostgreSQL and MySQL). Their managed objects go
+   * with them under their old names, so replay refuses one that still holds any.
+   */
+  readonly renamedTables?: readonly string[];
   readonly objects: readonly DdlMigrationChangeObject[];
 };
 
@@ -64,8 +70,8 @@ export type MigrationChangeDialect<Definition extends DefinitionShape> = {
   readonly dropFamilyOf?: (field: string) => string;
   /** A table name as the database compares it. */
   readonly tableKeyOf: (table: string) => string;
-  /** The tables in `schema` a Prisma migration's SQL drops. */
-  readonly droppedTablesOf: (prismaMigrationSql: string, schema?: string) => ReadonlySet<string>;
+  /** The tables in `schema` a Prisma migration's SQL drops or renames away. */
+  readonly tableChangesOf: (prismaMigrationSql: string, schema?: string) => PrismaTableChanges;
   /** Whether `composeMigrationSql` creates the declared objects of a dropped table again (SQLite rebuilds). */
   readonly recreatesDroppedTables: boolean;
 };
@@ -126,7 +132,7 @@ export const replayMigrationChanges = <Definition extends DefinitionShape>(
 
   const dropFamilyOf = dialect.dropFamilyOf ?? ((field: string) => field);
   const held = new Map<string, HeldObject>();
-  for (const change of changes) {
+  for (const [index, change] of changes.entries()) {
     const dropped = new Set((change.droppedTables ?? []).map(dialect.tableKeyOf));
     for (const [key, object] of held)
       if (dropped.has(dialect.tableKeyOf(object.path[0]))) held.delete(key);
@@ -145,6 +151,15 @@ export const replayMigrationChanges = <Definition extends DefinitionShape>(
       held.delete(pathKey(object.path));
       if (!isDrop) held.set(pathKey(object.path), { ...object, claims });
     }
+    const renamed = new Set((change.renamedTables ?? []).map(dialect.tableKeyOf));
+    const stranded = [...held.values()].filter(({ path }) =>
+      renamed.has(dialect.tableKeyOf(path[0])),
+    );
+    if (stranded.length > 0)
+      throw new DdlError(
+        'invalidDefinition',
+        `migration change ${index} renames a table that still holds ${stranded.map(({ path }) => path.join('.')).join(', ')}; move them in that migration's definition`,
+      );
   }
   const extensions = [...new Set(changes.flatMap((change) => change.extensions ?? []))];
   return {
@@ -164,7 +179,10 @@ export const migrationChangeSince = <Definition extends DefinitionShape>(
   previous: Definition | null,
   definition: Definition,
   dialect: MigrationChangeDialect<Definition>,
-  droppedTables: ReadonlySet<string> = new Set(),
+  { dropped: droppedTables, renamed: renamedTables }: PrismaTableChanges = {
+    dropped: new Set(),
+    renamed: new Set(),
+  },
 ): DdlMigrationChange => {
   const { namespace, schema } = definition;
   const single = (path: DdlMigrationChangePath, declaration: unknown) => {
@@ -201,6 +219,7 @@ export const migrationChangeSince = <Definition extends DefinitionShape>(
     ...(schema === undefined ? {} : { schema }),
     ...(addedExtensions.length === 0 ? {} : { extensions: addedExtensions }),
     ...(droppedTables.size === 0 ? {} : { droppedTables: [...droppedTables].sort() }),
+    ...(renamedTables.size === 0 ? {} : { renamedTables: [...renamedTables].sort() }),
     objects: [
       ...previousObjects
         .filter(({ path }) => !declaredPaths.has(pathKey(path)))
@@ -215,7 +234,14 @@ export const migrationChangeSince = <Definition extends DefinitionShape>(
 const isStringList = (value: unknown): boolean =>
   Array.isArray(value) && value.every((item) => typeof item === 'string');
 
-const CHANGE_KEYS = new Set(['namespace', 'schema', 'extensions', 'droppedTables', 'objects']);
+const CHANGE_KEYS = new Set([
+  'namespace',
+  'schema',
+  'extensions',
+  'droppedTables',
+  'renamedTables',
+  'objects',
+]);
 const CHANGE_OBJECT_KEYS = new Set(['path', 'declaration']);
 
 const hasOnlyKeys = (value: object, keys: ReadonlySet<string>): boolean =>
@@ -235,10 +261,8 @@ const assertMigrationChange = (
   index: number,
   fields: ReadonlySet<string>,
 ): DdlMigrationChange => {
-  const { namespace, schema, extensions, droppedTables, objects } = (change ?? {}) as Record<
-    string,
-    unknown
-  >;
+  const { namespace, schema, extensions, droppedTables, renamedTables, objects } = (change ??
+    {}) as Record<string, unknown>;
   const valid =
     typeof change === 'object' &&
     change !== null &&
@@ -247,6 +271,7 @@ const assertMigrationChange = (
     (schema === undefined || typeof schema === 'string') &&
     (extensions === undefined || isStringList(extensions)) &&
     (droppedTables === undefined || isStringList(droppedTables)) &&
+    (renamedTables === undefined || isStringList(renamedTables)) &&
     Array.isArray(objects) &&
     objects.every((object) => isChangeObject(object, fields));
   if (!valid)
@@ -273,11 +298,11 @@ export const makeMigrationChangeMethods = <
     prismaMigrationSql?: string,
   ): DdlMigrationChange => {
     previousSpecOf(previous, spec, normalize);
-    const droppedTables =
+    const tableChanges =
       prismaMigrationSql === undefined
         ? undefined
-        : dialect.droppedTablesOf(prismaMigrationSql, spec.schema);
-    return migrationChangeSince(previous, definition, dialect, droppedTables);
+        : dialect.tableChangesOf(prismaMigrationSql, spec.schema);
+    return migrationChangeSince(previous, definition, dialect, tableChanges);
   },
   replayMigrationChanges: (changes: readonly DdlMigrationChange[]): Definition | null => {
     changes.forEach((change, index) => {

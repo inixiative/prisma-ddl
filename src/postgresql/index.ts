@@ -4,7 +4,7 @@ import { copyPlainDefinition } from '../definitionCopy';
 import { type MigrationChangeDialect, makeMigrationChangeMethods } from '../migrationChanges';
 import { assertNoUnknownKeys, managedObjectName, managedPrefix } from '../naming';
 import {
-  extractDroppedTables,
+  extractTableChanges,
   prepareConcurrentMigrationSql,
   spliceDdlIntoSql,
 } from '../prismaMigrations';
@@ -77,7 +77,7 @@ const postgresMigrationChanges: MigrationChangeDialect<PostgresDdlDefinition> = 
   // `DROP CONSTRAINT` takes a check or an exclusion of the name; `DROP INDEX` only an index.
   dropFamilyOf: (field) => (field === 'expressionIndexes' ? 'index' : 'constraint'),
   tableKeyOf: (table) => table,
-  droppedTablesOf: (sql, schema) => extractDroppedTables(sql, 'postgresql', schema),
+  tableChangesOf: (sql, schema) => extractTableChanges(sql, 'postgresql', schema),
   recreatesDroppedTables: false,
 };
 

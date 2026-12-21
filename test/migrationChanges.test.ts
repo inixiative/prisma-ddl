@@ -517,3 +517,49 @@ describe('a saved file that is not a change', () => {
     );
   });
 });
+
+describe('a table Prisma renamed', () => {
+  const at = (table?: string) =>
+    defineDdl({
+      namespace: 'app',
+      ...(table === undefined
+        ? {}
+        : { tables: { [table]: { checkConstraints: { positive: '"amount" > 0' } } } }),
+    });
+
+  test('refuses replay while another branch’s object is still on the old name', () => {
+    const addCheck = at('Invoice').migrationChangeSince(null);
+    const rename = at().migrationChangeSince(null, 'ALTER TABLE "Invoice" RENAME TO "Bill";');
+    expect(rename.renamedTables).toEqual(['Invoice']);
+    expect(() => at().replayMigrationChanges([addCheck, rename])).toThrow(
+      /migration change 1 renames a table that still holds Invoice\.checkConstraints\.positive/,
+    );
+  });
+
+  test('replays when the migration moved its objects to the new name', () => {
+    const first = at('Invoice').migrationChangeSince(null);
+    const previous = at('Invoice').replayMigrationChanges([first]);
+    const move = at('Bill').migrationChangeSince(
+      previous,
+      'ALTER TABLE "Invoice" RENAME TO "Bill";',
+    );
+    const replayed = at('Bill').replayMigrationChanges([first, move]);
+    expect(at('Bill').migrationSqlParts(replayed)).toEqual(nothingToWrite);
+  });
+
+  test('is read from MySQL RENAME TABLE lists and other schemas are left alone', () => {
+    const empty = defineMysqlDdl({ namespace: 'app', schema: 'db' });
+    expect(
+      empty.migrationChangeSince(
+        null,
+        'RENAME TABLE `a` TO `b`, `db`.`c` TO `d`, `other`.`e` TO `f`;',
+      ).renamedTables,
+    ).toEqual(['a', 'c']);
+    expect(
+      at().migrationChangeSince(null, 'ALTER TABLE "other"."T" RENAME TO "U";'),
+    ).not.toHaveProperty('renamedTables');
+    expect(
+      at().migrationChangeSince(null, 'ALTER TABLE "T" RENAME COLUMN "a" TO "b";'),
+    ).not.toHaveProperty('renamedTables');
+  });
+});

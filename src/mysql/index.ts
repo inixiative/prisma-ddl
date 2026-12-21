@@ -1,7 +1,7 @@
 import { copyPlainDefinition } from '../definitionCopy';
 import { type MigrationChangeDialect, makeMigrationChangeMethods } from '../migrationChanges';
 import { managedObjectName } from '../naming';
-import { extractDroppedTables, spliceDdlIntoSql } from '../prismaMigrations';
+import { extractTableChanges, spliceDdlIntoSql } from '../prismaMigrations';
 import { makeVerifyOrThrow, previousSpecOf, renderSpecDelta } from '../reconcile';
 import type { MigrationSqlParts } from '../types';
 import {
@@ -79,7 +79,7 @@ const mysqlMigrationChanges: MigrationChangeDialect<MysqlDdlDefinition> = {
     mysqlNameClaimsOf(field, table, objectName, { exactTable: true }),
   // MySQL on Unix keeps table names' case, and Prisma writes each table as the database names it.
   tableKeyOf: (table) => table,
-  droppedTablesOf: (sql, schema) => extractDroppedTables(sql, 'mysql', schema),
+  tableChangesOf: (sql, schema) => extractTableChanges(sql, 'mysql', schema),
   recreatesDroppedTables: false,
 };
 

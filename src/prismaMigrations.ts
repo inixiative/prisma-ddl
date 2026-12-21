@@ -153,87 +153,119 @@ export const analyzePrismaMigrationSql = (
 };
 
 const DROP_TABLE_HEAD_RE = /^DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?/i;
+const ALTER_TABLE_NAME_HEAD_RE = /^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?/i;
+const RENAME_TABLE_HEAD_RE = /^RENAME\s+TABLE\s+/i;
+const RENAME_TO_RE = /RENAME\s+TO\b/iy;
+const TO_RE = /TO\b/iy;
 const POSTGRES_TRIVIA_RE = /(?:\s+|--[^\n]*|\/\*[\s\S]*?\*\/)*/y;
 const MYSQL_TRIVIA_RE = /(?:\s+|--(?=\s|$)[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/)*/y;
 const QUOTED_NAME_RE = /"(?:""|[^"])*"|`(?:``|[^`])*`/y;
 const UNQUOTED_NAME_RE = /(?:(?!\/\*|--|#)[^\s,;.()"`])+/y;
 
-type DroppedTableName = { readonly qualifier?: string; readonly table: string };
+type StatementTableName = { readonly qualifier?: string; readonly table: string };
 
-/** The names a `DROP TABLE` lists after its head, read token by token so comments and any identifier fit. */
-const readDroppedTableNames = (
-  statement: string,
-  start: number,
-  trivia: RegExp,
-): DroppedTableName[] => {
+/** Reads table names from one statement token by token, so comments and any identifier fit. */
+const makeTableNameReader = (statement: string, start: number, trivia: RegExp) => {
   let at = start;
-  const skipTrivia = () => {
-    trivia.lastIndex = at;
-    trivia.exec(statement);
-    at = trivia.lastIndex;
+  const consume = (pattern: RegExp): string | undefined => {
+    pattern.lastIndex = at;
+    const match = pattern.exec(statement);
+    if (!match) return undefined;
+    at = pattern.lastIndex;
+    return match[0];
   };
-  const readName = (): string | undefined => {
-    for (const pattern of [QUOTED_NAME_RE, UNQUOTED_NAME_RE]) {
-      pattern.lastIndex = at;
-      const match = pattern.exec(statement);
-      if (!match) continue;
-      at = pattern.lastIndex;
-      return match[0];
-    }
-    return undefined;
-  };
-
-  const names: DroppedTableName[] = [];
-  while (at < statement.length) {
+  const skipTrivia = () => consume(trivia);
+  const readName = () => consume(QUOTED_NAME_RE) ?? consume(UNQUOTED_NAME_RE);
+  const readTableName = (): StatementTableName | undefined => {
     skipTrivia();
     const first = readName();
-    if (first === undefined) break;
+    if (first === undefined) return undefined;
     skipTrivia();
-    if (statement[at] === '.') {
-      at++;
-      skipTrivia();
-      const table = readName();
-      if (table === undefined) break;
-      names.push({ qualifier: first, table });
-      skipTrivia();
-    } else {
-      names.push({ table: first });
-    }
-    if (statement[at] !== ',') break;
+    if (statement[at] !== '.') return { table: first };
     at++;
+    skipTrivia();
+    const table = readName();
+    skipTrivia();
+    return table === undefined ? undefined : { qualifier: first, table };
+  };
+  /** Whether `pattern` comes next, consuming it. */
+  const reads = (pattern: RegExp): boolean => {
+    skipTrivia();
+    return consume(pattern) !== undefined;
+  };
+  return { readTableName, reads };
+};
+
+/** `DROP TABLE a, b`: every name listed. */
+const droppedTableNames = (statement: string, start: number, trivia: RegExp) => {
+  const reader = makeTableNameReader(statement, start, trivia);
+  const names: StatementTableName[] = [];
+  for (let name = reader.readTableName(); name; name = reader.readTableName()) {
+    names.push(name);
+    if (!reader.reads(/,/y)) break;
   }
   return names;
 };
 
+/** `ALTER TABLE a RENAME TO b`, or MySQL's `RENAME TABLE a TO b, c TO d`: every table renamed away. */
+const renamedTableNames = (statement: string, mysql: boolean, trivia: RegExp) => {
+  const alter = ALTER_TABLE_NAME_HEAD_RE.exec(statement);
+  if (alter) {
+    const reader = makeTableNameReader(statement, alter[0].length, trivia);
+    const name = reader.readTableName();
+    return name && reader.reads(RENAME_TO_RE) ? [name] : [];
+  }
+  const rename = mysql ? RENAME_TABLE_HEAD_RE.exec(statement) : null;
+  if (!rename) return [];
+  const reader = makeTableNameReader(statement, rename[0].length, trivia);
+  const names: StatementTableName[] = [];
+  for (let name = reader.readTableName(); name; name = reader.readTableName()) {
+    if (!reader.reads(TO_RE) || !reader.readTableName()) break;
+    names.push(name);
+    if (!reader.reads(/,/y)) break;
+  }
+  return names;
+};
+
+/** What a Prisma migration does to tables in one schema: the ones it drops, and the ones it renames away. */
+export type PrismaTableChanges = {
+  readonly dropped: ReadonlySet<string>;
+  readonly renamed: ReadonlySet<string>;
+};
+
 /**
  * Tables in `schema` a PostgreSQL or MySQL Prisma migration drops (`DROP TABLE`, one name or a
- * list), as the database names them. An unqualified name is in `schema`; a drop in another schema
- * is not counted. A MySQL definition with no `schema` cannot tell which database a qualified name
- * is in, so one throws.
+ * list) or renames away, as the database names them. An unqualified name is in `schema`; one in
+ * another schema is not counted. A MySQL definition with no `schema` cannot tell which database a
+ * qualified name is in, so one throws.
  */
-export const extractDroppedTables = (
+export const extractTableChanges = (
   sql: string,
   dialect: 'postgresql' | 'mysql',
   schema: string | undefined,
-): ReadonlySet<string> => {
+): PrismaTableChanges => {
   const mysql = dialect === 'mysql';
   const unquote = mysql ? unquoteIdentifier : unquotePostgresIdentifier;
   const trivia = mysql ? MYSQL_TRIVIA_RE : POSTGRES_TRIVIA_RE;
+  const inSchema = ({ qualifier, table }: StatementTableName): string | undefined => {
+    if (qualifier !== undefined && schema === undefined)
+      throw new DdlError(
+        'invalidDefinition',
+        `${qualifier}.${table} names a database; give the definition its schema to read it`,
+      );
+    return qualifier === undefined || unquote(qualifier) === schema ? unquote(table) : undefined;
+  };
   const dropped = new Set<string>();
+  const renamed = new Set<string>();
   for (const span of splitSqlStatements(sql, mysql ? { dialect: 'mysql' } : {})) {
     const statement = sql.slice(span.codeStart, span.end).trim();
-    const head = DROP_TABLE_HEAD_RE.exec(statement);
-    if (!head) continue;
-    for (const { qualifier, table } of readDroppedTableNames(statement, head[0].length, trivia)) {
-      if (qualifier !== undefined && schema === undefined)
-        throw new DdlError(
-          'invalidDefinition',
-          `DROP TABLE ${qualifier}.${table} names a database; give the definition its schema to read it`,
-        );
-      if (qualifier === undefined || unquote(qualifier) === schema) dropped.add(unquote(table));
-    }
+    const drop = DROP_TABLE_HEAD_RE.exec(statement);
+    const names = drop ? droppedTableNames(statement, drop[0].length, trivia) : [];
+    for (const table of names.map(inSchema)) if (table !== undefined) dropped.add(table);
+    for (const table of renamedTableNames(statement, mysql, trivia).map(inSchema))
+      if (table !== undefined) renamed.add(table);
   }
-  return dropped;
+  return { dropped, renamed };
 };
 
 /** Detect tables rebuilt via SQLite `RedefineTables` (`DROP TABLE` or `ALTER TABLE ... RENAME TO`, SQLite ASCII case-insensitive). */
