@@ -103,9 +103,9 @@
     "@types/node": "^25.3.5",
     "@types/pg": "^8.15.5",
     "lefthook": "2.1.9",
-    "mysql-memory-server": "1.17.0",
-    "mysql2": "^3.16.0",
-    "pg": "^8.16.3",
+    "mysql-memory-server": "1.18.0",
+    "mysql2": "^3.27.0",
+    "pg": "^8.23.1",
     "prisma": "7.10.1",
     "tsup": "8.5.1",
     "typescript": "6.0.3"
