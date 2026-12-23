@@ -31,7 +31,7 @@ npm install @inixiative/prisma-ddl @inixiative/globals
 
 - `jiti` (`^2.7.0`) installs automatically as a direct dependency to load `prisma-ddl.config.ts` under Node or Bun.
 - `@inixiative/globals` (`^0.1.0`) is a peer dependency storing two PostgreSQL lock settings ([Online PostgreSQL locks and engine settings](#online-postgresql-locks-and-engine-settings)).
-- `prisma` (`>=7.0.0 <8.0.0`) is an optional peer dependency required when running the `prisma-ddl` CLI.
+- `prisma` (`>=6.19.0 <8.0.0`) is an optional peer dependency required when running the `prisma-ddl` CLI. On Prisma 6.19, see [the config it needs](./docs/REFERENCE.md#commands).
 
 Entry points (full export list in [Appendix G](./docs/REFERENCE.md#appendix-g-exports)):
 
@@ -296,7 +296,7 @@ const syncResult = await engineGlobals.withAsync(
 | --- | --- | --- | --- |
 | `extensions` | Yes (never auto-dropped) | Not supported | Not supported |
 | `checkConstraints` | Yes (staged validation in `sync`) | Yes (MySQL 8.0.16+; repairs `NOT ENFORCED`) | Not supported (requires table rebuild) |
-| `expressionIndexes` | `btree`, `gin`, `gist`, `hash`; `unique` (`btree`); `where`; `operatorClass`; `CONCURRENTLY` | Functional key part, `unique` (MySQL 8.0.13+) | Expression index, `unique`, `where` (SQLite 3.9+) |
+| `expressionIndexes` | `btree`, `gin`, `gist`, `hash`; `unique` (`btree`); `where`; `operatorClass`; `CONCURRENTLY` | Functional key part, alone or with columns (`keyParts`), `unique` (MySQL 8.0.13+) | Expression index, `unique`, `where` (SQLite 3.9+) |
 | `exclusionConstraints` | Yes (`gist`, `spgist`, `where`) | Not supported | Not supported |
 
 MariaDB is rejected at runtime (`unsupportedDialectFeature`). Passing an option from another dialect (such as `extensions` to `/mysql` or `checkConstraints` to `/sqlite`) fails TypeScript typechecking and throws `DdlError('unsupportedDialectFeature')` at runtime:

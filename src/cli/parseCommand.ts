@@ -9,7 +9,7 @@ const PROJECT: Options = { config: string, schema: string, ddl: string };
 
 /** Each command and the Prisma flags it takes, spelled as Prisma spells them; `--ddl` is ours. */
 const COMMANDS = {
-  'db push': { ...PROJECT, 'accept-data-loss': flag },
+  'db push': { ...PROJECT, 'accept-data-loss': flag, 'skip-generate': flag },
   'migrate dev': { ...PROJECT, name: { ...string, short: 'n' }, 'create-only': flag },
   'migrate deploy': PROJECT,
   'migrate status': PROJECT,

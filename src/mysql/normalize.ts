@@ -13,7 +13,7 @@ import {
   specDigest,
 } from '../naming';
 import { type NormalizedCheck, normalizeCheckConstraints } from '../reconcile';
-import type { MysqlDdlDefinition } from './types';
+import type { MysqlDdlDefinition, MysqlExpressionIndex, MysqlIndexKeyPart } from './types';
 
 export const MYSQL_MAX_IDENTIFIER_BYTES = 64;
 
@@ -36,7 +36,7 @@ export type NormalizedMysqlExpressionIndex = {
   readonly key: string;
   readonly objectName: string;
   readonly unique: boolean;
-  readonly expression: string;
+  readonly keyParts: readonly MysqlIndexKeyPart[];
   readonly specDigest: string;
   readonly marker: string;
 };
@@ -53,11 +53,47 @@ export const MYSQL_TABLE_KEYS: ReadonlySet<string> = new Set([
   'checkConstraints',
   'expressionIndexes',
 ]);
-const MYSQL_INDEX_KEYS = new Set(['expression', 'unique']);
+const MYSQL_INDEX_KEYS = new Set(['expression', 'keyParts', 'unique']);
+const MYSQL_KEY_PART_KEYS = new Set(['column', 'expression']);
 const OTHER_DIALECT_TOP_KEYS = new Set(['extensions']);
 const OTHER_DIALECT_TABLE_KEYS = new Set(['exclusionConstraints']);
 const OTHER_DIALECT_INDEX_KEYS = new Set(['method', 'where', 'operatorClass']);
 const MYSQL_MAX_INDEX_COMMENT_BYTES = 1024;
+
+const normalizeKeyPart = (label: string, part: MysqlIndexKeyPart): MysqlIndexKeyPart => {
+  assertNoUnknownKeys(label, part, MYSQL_KEY_PART_KEYS, 'mysql');
+  if ('column' in part && 'expression' in part)
+    throw new DdlError(
+      'invalidDefinition',
+      `${label} must be { column } or { expression }, not both`,
+    );
+  return 'column' in part
+    ? { column: assertIdentifier(`${label}.column`, part.column) }
+    : { expression: assertSqlExpression(`${label}.expression`, part.expression) };
+};
+
+/** `expression` is short for a single expression key part. */
+const normalizeKeyParts = (
+  label: string,
+  index: MysqlExpressionIndex,
+): readonly MysqlIndexKeyPart[] => {
+  if (index.keyParts === undefined)
+    return [{ expression: assertSqlExpression(`${label}.expression`, index.expression) }];
+  if (index.expression !== undefined)
+    throw new DdlError('invalidDefinition', `${label} takes expression or keyParts, not both`);
+  if (!Array.isArray(index.keyParts))
+    throw new DdlError('invalidDefinition', `${label}.keyParts must be an array`);
+  const keyParts = index.keyParts.map((part, position) =>
+    normalizeKeyPart(`${label}.keyParts[${position}]`, part),
+  );
+  if (!keyParts.some((part) => 'expression' in part))
+    throw new DdlError(
+      'invalidDefinition',
+      `${label}.keyParts needs at least one { expression }; declare an index of plain columns in schema.prisma`,
+    );
+  return keyParts;
+};
+
 export const normalizeMysqlInput = (input: MysqlDdlDefinition): NormalizedMysqlSpec => {
   assertNoUnknownKeys('defineDdl', input, MYSQL_TOP_KEYS, 'mysql', OTHER_DIALECT_TOP_KEYS);
   const namespace = assertNamespace(input.namespace);
@@ -95,14 +131,22 @@ export const normalizeMysqlInput = (input: MysqlDdlDefinition): NormalizedMysqlS
         'mysql',
         OTHER_DIALECT_INDEX_KEYS,
       );
-      const expression = assertSqlExpression(
-        `tables.${table}.expressionIndexes.${key}.expression`,
-        idx.expression,
-      );
+      const keyParts = normalizeKeyParts(`tables.${table}.expressionIndexes.${key}`, idx);
       const unique =
         assertOptionalBoolean(`tables.${table}.expressionIndexes.${key}.unique`, idx.unique) ??
         false;
-      const digest = specDigest(['mysql', 'expressionIndex', table, key, unique, expression]);
+      const [onlyPart] = keyParts;
+      const digest = specDigest([
+        'mysql',
+        'expressionIndex',
+        table,
+        key,
+        unique,
+        // why: indexes created before key parts existed carry a digest of the bare expression
+        keyParts.length === 1 && onlyPart && 'expression' in onlyPart
+          ? onlyPart.expression
+          : keyParts,
+      ]);
       const marker = formatMarker(namespace, 'expressionIndex', key, digest);
       if (Buffer.byteLength(marker, 'utf8') > MYSQL_MAX_INDEX_COMMENT_BYTES) {
         throw new DdlError(
@@ -116,7 +160,7 @@ export const normalizeMysqlInput = (input: MysqlDdlDefinition): NormalizedMysqlS
         key,
         objectName: managedObjectName(namespace, table, key, MYSQL_MAX_IDENTIFIER_BYTES),
         unique,
-        expression,
+        keyParts,
         specDigest: digest,
         marker,
       });

@@ -1,13 +1,20 @@
+import type { MysqlIndexKeyPart } from './mysql/types';
+import { quoteBacktick } from './naming';
 import { skipDelimited, skipSqlLiteralOrComment } from './sqlLex';
 
-/** The SQL a declaration carries: a check's expression, an index's `expression` and `where`, an exclusion's `elements` and `where`. */
+/** The SQL a declaration carries: a check's expression, an index's `expression`, `where` and MySQL `keyParts`, an exclusion's `elements` and `where`. */
 const sqlOf = (declaration: unknown): string[] => {
   if (typeof declaration === 'string') return [declaration];
   if (typeof declaration !== 'object' || declaration === null) return [];
-  const { expression, where, elements } = declaration as Record<string, unknown>;
-  return [expression, where, ...(Array.isArray(elements) ? elements : [])].filter(
-    (text): text is string => typeof text === 'string',
-  );
+  const { expression, where, elements, keyParts } = declaration as Record<string, unknown>;
+  return [
+    expression,
+    where,
+    ...(Array.isArray(elements) ? elements : []),
+    ...(Array.isArray(keyParts) ? (keyParts as MysqlIndexKeyPart[]) : []).map((part) =>
+      'column' in part ? quoteBacktick(part.column) : part.expression,
+    ),
+  ].filter((text): text is string => typeof text === 'string');
 };
 
 const WORD_START = /[A-Za-z_\u0080-\uffff]/;

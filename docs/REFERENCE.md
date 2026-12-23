@@ -2,10 +2,10 @@
 
 > Full reference manual for [`@inixiative/prisma-ddl`](../README.md). Start with the [README](../README.md) for the guided overview and [VERBS.md](./VERBS.md) for the verb catalog.
 
-Declarative SQL DDL for the parts of a Prisma 7 database that `schema.prisma` cannot express: **extensions**, **check constraints**, **expression indexes**, and **exclusion constraints**. You declare them once in TypeScript; the library creates, verifies, repairs, and removes them on a live database (`db push` workflow) and writes them into Prisma migration files (`migrate` workflow).
+Declarative SQL DDL for the parts of a Prisma 6.19 or 7 database that `schema.prisma` cannot express: **extensions**, **check constraints**, **expression indexes**, and **exclusion constraints**. You declare them once in TypeScript; the library creates, verifies, repairs, and removes them on a live database (`db push` workflow) and writes them into Prisma migration files (`migrate` workflow).
 
 - A `prisma-ddl` command that runs Prisma's `db push`, `migrate dev`, `migrate deploy`, `migrate status` and `migrate diff` with the managed DDL, so setup is one config file and one word in your scripts.
-- Runtime dependency: `jiti` (`^2.7.0`, loads `prisma-ddl.config.ts`). Peer dependencies: [`@inixiative/globals`](https://www.npmjs.com/package/@inixiative/globals) (`^0.1.0`), which holds the two engine settings, and optional `prisma` (`>=7.0.0 <8.0.0`) for the command.
+- Runtime dependency: `jiti` (`^2.7.0`, loads `prisma-ddl.config.ts`). Peer dependencies: [`@inixiative/globals`](https://www.npmjs.com/package/@inixiative/globals) (`^0.1.0`), which holds the two engine settings, and optional `prisma` (`>=6.19.0 <8.0.0`) for the command.
 - One entry point per dialect: `@inixiative/prisma-ddl/postgresql`, `/mysql`, `/sqlite`. A feature a dialect does not support is a type error and a runtime `DdlError`.
 - The library only touches objects it owns. Every object it creates carries a generated name (`ixddl_<namespace>_...`) and, where the database allows it, an ownership marker. Anything else in the database is left alone.
 
@@ -102,6 +102,22 @@ The command runs your project's own Prisma CLI, with Prisma's flags, on the data
 | `prisma-ddl migrate diff` | `prisma migrate diff` | From `--from-empty` or `--from-migrations` to `--to-schema`: the managed DDL in the summary, or spliced into the `--script`; `-o <folder>/migration.sql` also saves that folder's `ddl.change.json`. From `--from-config-datasource` to `--to-schema`: every managed object checked against the config, and what does not match listed in the summary (no `--script`). `--exit-code` counts a DDL difference as a difference, so `prisma-ddl migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code` asks whether a database matches both the schema and the DDL. |
 
 Each command takes Prisma's own flags for it (`--config`, `--schema`, `--name`, `--create-only`, `--accept-data-loss`, the `--from-...`/`--to-...` inputs, `--script`, `-o`, `--exit-code`), plus one of its own: `--ddl <path>` for a config other than `prisma-ddl.config.ts`. A flag the command does not know is refused, never passed on. Two Prisma flags are refused on purpose: `--url`, because Prisma and the DDL must work on the same database (set `datasource.url` in `prisma.config.ts`), and `--force-reset`, which drops the extensions installed before Prisma runs. Every other command (`generate`, `studio`, `migrate reset`, `migrate resolve`, ...) does not touch the managed DDL: run it with `prisma`.
+
+**On Prisma 6.19.** Write the same commands with Prisma 7's flags; prisma-ddl gives `migrate diff` Prisma 6's spelling (`--to-schema` becomes `--to-schema-datamodel`, and so on), so your scripts stay the same when you upgrade. Prisma 6 reads the database URL from `prisma.config.ts` only with `engine: 'classic'`, and fails to load a config whose `url` is `undefined`. Leave the datasource out where there is no database, as in a build that only runs `prisma generate`:
+
+```ts
+// prisma.config.ts on Prisma 6.19
+const url = process.env.DATABASE_URL;
+
+export default {
+  schema: './prisma/schema.prisma',
+  ...(url ? { engine: 'classic', datasource: { url } } : {}),
+};
+```
+
+`db push` also takes Prisma 6's `--skip-generate`. On Prisma 6, `migrate diff` takes a database URL only as an argument, so `--from-config-datasource` and `--from-migrations` put it on Prisma's command line, where other processes on the machine can read it.
+
+**MySQL connection options.** `mysql2` does not know Prisma's URL options, so prisma-ddl passes on what they mean: `sslaccept`, `sslcert`, `sslidentity`, `sslpassword`, `socket` and `connect_timeout`. Any of the TLS options turns TLS on, and only `sslaccept=strict` checks the server's certificate and host name, as in Prisma. The options for Prisma's own connection pool are left out.
 
 **Baselining** an existing database is Prisma's recipe with the first step through `prisma-ddl`:
 
@@ -326,13 +342,14 @@ ALTER TABLE `Invoice` DROP CHECK `ixddl_app_Invoice$nonnegativeAmount`;
 
 **What it is.** An index over the result of an expression rather than a bare column: case-insensitive lookups (`lower("email")`), a value pulled out of JSON, a PostGIS geometry built from columns, a trigram index over a normalised string. With `unique: true` it enforces uniqueness of the expression (for example case-insensitive unique emails). Use `schema.prisma` for every index over plain columns, including Prisma's native `GIN` / `BRIN` / partial unique indexes (behind the `partialIndexes` preview); the library refuses to create an "expression" index that turns out to be a plain column, because Prisma would treat it as its own and drop it.
 
-Each declaration is one index with **one** key expression.
+Each declaration is one index. On PostgreSQL and SQLite its key is one expression. On MySQL it can have several parts, `keyParts`, in index order: whole columns and at least one expression.
 
 **Shape.**
 
 | Option | Type | Default | PostgreSQL | MySQL | SQLite | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| `expression` | `string` | required | Yes | Yes | Yes | Must not reduce to a bare column. |
+| `expression` | `string` | required (on MySQL, or `keyParts`) | Yes | Yes | Yes | Must not reduce to a bare column. |
+| `keyParts` | `({ column: string } \| { expression: string })[]` | none | No | Yes | No | In place of `expression`. At least one `{ expression }`; `[{ expression }]` is the same index as `expression`. |
 | `unique` | `boolean` | `false` | Yes (only with `method: 'btree'`) | Yes | Yes | |
 | `where` | `string` | none | Yes | No | Yes | Partial index predicate. |
 | `method` | `'btree' \| 'gin' \| 'gist' \| 'hash'` | `'btree'` | Yes | No | No | |
@@ -360,6 +377,18 @@ Address: {
 
 // MySQL
 Invoice: { expressionIndexes: { emailLower: { expression: 'LOWER(`email`)', unique: true } } },
+Answer: {
+  expressionIndexes: {
+    // rows of one brand and one field whose JSON array holds an item
+    byItem: {
+      keyParts: [
+        { column: 'brandId' },
+        { column: 'fieldId' },
+        { expression: 'CAST(`items` AS CHAR(255) ARRAY)' },
+      ],
+    },
+  },
+},
 
 // SQLite
 User: {
@@ -374,14 +403,14 @@ User: {
 **Per-dialect behavior.**
 
 - **PostgreSQL.** With `concurrentIndexes`, `sync()` uses `CREATE INDEX CONCURRENTLY` / `DROP INDEX CONCURRENTLY`. An interrupted concurrent build leaves an `INVALID` index; `verify()` reports `invalidIndex`, and the next `sync()` drops and rebuilds it (`repaired`) as long as it is unowned-but-uncommented (the state an interrupted build leaves) or carries this namespace's marker. This repair happens even without `replaceChanged`.
-- **MySQL.** Functional key parts need 8.0.13+. No partial indexes.
+- **MySQL.** Functional key parts need 8.0.13+, and multi-valued ones (`CAST(... AS ... ARRAY)`) 8.0.17+. No partial indexes. A query uses the key parts from the left, so put the columns every query fixes first. MySQL refuses to drop a column an expression uses, but takes a dropped plain column out of the index without a word, so `composeMigrationSql` refuses a migration that drops either, and `verify()` reports `catalogDrift` if it happens another way.
 - **SQLite.** Supports `unique` and `where`. Expressions may only use deterministic functions and columns of the indexed table (SQLite rules).
 
 **Operations.**
 
 | Operation | PostgreSQL | MySQL | SQLite |
 | --- | --- | --- | --- |
-| `sync()`: missing | `CREATE [UNIQUE] INDEX [CONCURRENTLY] ...`, guard, stamp marker -> `created` | `CREATE [UNIQUE] INDEX ... ((expr)) COMMENT '<marker>'`, guard -> `created` | `CREATE [UNIQUE] INDEX ... ((expr)) [WHERE ...]`, guard -> `created` |
+| `sync()`: missing | `CREATE [UNIQUE] INDEX [CONCURRENTLY] ...`, guard, stamp marker -> `created` | `CREATE [UNIQUE] INDEX ... (<key parts>) COMMENT '<marker>'`, guard -> `created` | `CREATE [UNIQUE] INDEX ... ((expr)) [WHERE ...]`, guard -> `created` |
 | `sync()`: matches | -> `unchanged` | -> `unchanged` | -> `unchanged` |
 | `sync()`: `INVALID` | Drop + rebuild -> `repaired` | n/a | n/a |
 | `sync()`: changed or edited out of band | `managedDrift`; with `replaceChanged`: drop then create -> `replaced` | Same | Same |
@@ -736,7 +765,7 @@ export const conn: SqlConnection = {
 | Entry point | Values | Notable types |
 | --- | --- | --- |
 | `@inixiative/prisma-ddl/postgresql` | `defineDdl`, `DdlError`, `prepareConcurrentMigrationSql` | `PostgresDdlDefinition`, `PostgresTableDdl`, `PostgresExpressionIndex`, `PostgresExclusionConstraint`, `PostgresIndexMethod`, `PostgresSyncOptions`, `PostgresComposeMigrationOptions`, `PostgresDdlHandle`, `PrebuildConcurrentResult`, `PrismaDdlEngineGlobals` |
-| `@inixiative/prisma-ddl/mysql` | `defineDdl`, `DdlError` | `MysqlDdlDefinition`, `MysqlTableDdl`, `MysqlExpressionIndex`, `MysqlDdlHandle` |
+| `@inixiative/prisma-ddl/mysql` | `defineDdl`, `DdlError` | `MysqlDdlDefinition`, `MysqlTableDdl`, `MysqlExpressionIndex`, `MysqlIndexKeyPart`, `MysqlDdlHandle` |
 | `@inixiative/prisma-ddl/sqlite` | `defineDdl`, `DdlError` | `SqliteDdlDefinition`, `SqliteTableDdl`, `SqliteExpressionIndex`, `SqliteDdlHandle` |
 | `@inixiative/prisma-ddl` | `definePostgresDdl`, `defineMysqlDdl`, `defineSqliteDdl`, `DdlError`, `prepareConcurrentMigrationSql` | All of the above |
 

@@ -1,6 +1,7 @@
 import { isAbsolute, resolve } from 'node:path';
 import type { DdlDialect, SqlConnection } from '../types';
 import { CliError } from './cliError';
+import { type MysqlConnectionOptions, mysqlConnectionOptions } from './mysqlConnectionOptions';
 import { databaseUrlOf, type PrismaProject } from './project';
 
 type OpenConnection = { readonly connection: SqlConnection; close(): Promise<void> };
@@ -57,9 +58,9 @@ type MysqlConnection = {
 
 const openMysql = async (project: PrismaProject, url: string): Promise<OpenConnection> => {
   const { createConnection } = driverOf<{
-    createConnection(config: { uri: string }): Promise<MysqlConnection>;
+    createConnection(config: MysqlConnectionOptions): Promise<MysqlConnection>;
   }>(project, 'mysql2/promise', 'mysql');
-  const client = await createConnection({ uri: url });
+  const client = await createConnection(mysqlConnectionOptions(url, project.databaseUrlRoot));
   return {
     connection: {
       query: async <Row extends Record<string, unknown>>(sql: string) =>
@@ -72,10 +73,10 @@ const openMysql = async (project: PrismaProject, url: string): Promise<OpenConne
   };
 };
 
-/** Prisma's `file:` URL; a relative path is read from the directory of prisma.config.ts. */
+/** Prisma's `file:` URL, a relative path read from where Prisma reads it. */
 export const sqliteFilePath = (project: PrismaProject, url: string): string => {
   const path = decodeURIComponent(url.replace(/^file:/, '').replace(/\?.*$/, ''));
-  return isAbsolute(path) ? path : resolve(project.root, path);
+  return isAbsolute(path) ? path : resolve(project.databaseUrlRoot, path);
 };
 
 type SqliteDatabase = {

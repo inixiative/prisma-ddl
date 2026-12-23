@@ -12,8 +12,12 @@ export type PrismaProject = {
   readonly root: string;
   /** The project's own Prisma CLI entry. */
   readonly prismaEntry: string;
+  readonly prismaMajor: number;
   /** `datasource.url` from prisma.config.ts; only a command that connects needs it. */
   readonly databaseUrl: string | undefined;
+  readonly shadowDatabaseUrl: string | undefined;
+  /** Where Prisma reads a relative path in the database URL from (a certificate, a SQLite file). */
+  readonly databaseUrlRoot: string;
   readonly schemaPath: string;
   readonly migrationsDir: string;
   /** Resolves packages (`pg`, `mysql2`) from the project, not from prisma-ddl. */
@@ -26,7 +30,7 @@ type PrismaConfigLoader = {
         resolvedPath: string | null;
         config: {
           schema?: string;
-          datasource?: { url?: string };
+          datasource?: { url?: string; shadowDatabaseUrl?: string };
           migrations?: { path?: string };
         };
         error?: never;
@@ -45,13 +49,19 @@ const resolvePrisma = (requireFromProject: NodeJS.Require): string => {
   }
 };
 
-const prismaEntryOf = (prismaPackageJson: string): string => {
-  const { bin } = JSON.parse(readFileSync(prismaPackageJson, 'utf8')) as {
+const readPrismaPackage = (prismaPackageJson: string) => {
+  const { bin, version } = JSON.parse(readFileSync(prismaPackageJson, 'utf8')) as {
     bin?: string | Record<string, string>;
+    version: string;
   };
   const entry = typeof bin === 'string' ? bin : bin?.prisma;
   if (!entry) throw new CliError(`${prismaPackageJson} names no prisma binary.`);
-  return join(dirname(prismaPackageJson), entry);
+  const [major = 0, minor = 0] = version.split('.').map(Number);
+  if (major < 6 || (major === 6 && minor < 19))
+    throw new CliError(
+      `prisma-ddl needs Prisma 6.19 or later, whose prisma.config.ts holds the database URL, and found ${version}.`,
+    );
+  return { prismaEntry: join(dirname(prismaPackageJson), entry), prismaMajor: major };
 };
 
 const loadPrismaConfig = async (
@@ -105,15 +115,20 @@ export const loadPrismaProject = async (options: {
     : config.schema
       ? resolve(root, config.schema)
       : defaultSchemaPath(root);
+  const schemaDir = isDirectory(schemaPath) ? schemaPath : dirname(schemaPath);
   const migrationsDir = config.migrations?.path
     ? resolve(root, config.migrations.path)
-    : join(isDirectory(schemaPath) ? schemaPath : dirname(schemaPath), 'migrations');
+    : join(schemaDir, 'migrations');
+  const { prismaEntry, prismaMajor } = readPrismaPackage(prismaPackageJson);
 
   return {
     cwd,
     root,
-    prismaEntry: prismaEntryOf(prismaPackageJson),
+    prismaEntry,
+    prismaMajor,
     databaseUrl: config.datasource?.url,
+    shadowDatabaseUrl: config.datasource?.shadowDatabaseUrl,
+    databaseUrlRoot: prismaMajor === 6 ? schemaDir : root,
     schemaPath,
     migrationsDir,
     requireFromProject: createRequire(join(root, 'package.json')),

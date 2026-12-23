@@ -53,7 +53,7 @@ Each command is Prisma's, by the same name and flags, with the managed DDL aroun
 
 Values / classes: `DdlError`.
 
-Types: `PrismaDdlEngineGlobals`, `DdlErrorCode`, `DdlMigrationChange`, `DdlMigrationChangeObject`, `DdlMigrationChangePath`, `DdlDialect`, `DdlObjectKind`, `DdlDiagnosticCode`, `DdlDiagnostic`, `VerifyResult`, `SyncOptions`, `SyncResult`, `MigrationSqlParts`, `SqlConnection`, `PostgresDdlDefinition`, `PostgresTableDdl`, `PostgresExpressionIndex`, `PostgresExclusionConstraint`, `PostgresIndexMethod`, `PostgresSyncOptions`, `PostgresComposeMigrationOptions`, `PostgresDdlHandle`, `PrebuildConcurrentResult`, `MysqlDdlDefinition`, `MysqlTableDdl`, `MysqlExpressionIndex`, `MysqlDdlHandle`, `SqliteDdlDefinition`, `SqliteTableDdl`, `SqliteExpressionIndex`, `SqliteDdlHandle`.
+Types: `PrismaDdlEngineGlobals`, `DdlErrorCode`, `DdlMigrationChange`, `DdlMigrationChangeObject`, `DdlMigrationChangePath`, `DdlDialect`, `DdlObjectKind`, `DdlDiagnosticCode`, `DdlDiagnostic`, `VerifyResult`, `SyncOptions`, `SyncResult`, `MigrationSqlParts`, `SqlConnection`, `PostgresDdlDefinition`, `PostgresTableDdl`, `PostgresExpressionIndex`, `PostgresExclusionConstraint`, `PostgresIndexMethod`, `PostgresSyncOptions`, `PostgresComposeMigrationOptions`, `PostgresDdlHandle`, `PrebuildConcurrentResult`, `MysqlDdlDefinition`, `MysqlTableDdl`, `MysqlExpressionIndex`, `MysqlIndexKeyPart`, `MysqlDdlHandle`, `SqliteDdlDefinition`, `SqliteTableDdl`, `SqliteExpressionIndex`, `SqliteDdlHandle`.
 
 ## Internal verbs
 

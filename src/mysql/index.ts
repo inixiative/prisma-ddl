@@ -43,6 +43,7 @@ export type {
   MysqlDdlDefinition,
   MysqlDdlHandle,
   MysqlExpressionIndex,
+  MysqlIndexKeyPart,
   MysqlTableDdl,
 } from './types';
 
@@ -87,7 +88,8 @@ const mysqlMigrationChanges: MigrationChangeDialect<MysqlDdlDefinition> = {
   // refuses to drop a column a functional index uses. It has no IF EXISTS to make a rebuild safe
   // after a merge, so composeMigrationSql refuses a migration that would lose a declared check.
   recreatesAfterPrismaDrops: false,
-  // MySQL refuses to drop a column a functional index uses, so only a check is ever lost with one.
+  // MySQL refuses to drop a column an index's expression uses, and keeps the index without a plain
+  // key part whose column is dropped, so only a check is ever lost with one.
   usesColumn: (field, declaration, column) =>
     field === 'checkConstraints' && declarationUsesColumn(declaration, column, 'mysql'),
 };
@@ -130,7 +132,8 @@ export const defineDdl = (input: MysqlDdlDefinition): MysqlDdlHandle => {
         `MySQL drops '${object.table}.${object.key}' with its table; remove it in this migration's definition and add it again in the next`,
       );
     }
-    // A check that uses only the column goes with it; a functional index stops the drop.
+    // A check that uses only the column goes with it; an index's expression stops the drop, and its
+    // plain key part is taken out of the index without a word.
     const declared = [
       ...spec.checks.map((object) => ({ object, field: 'checkConstraints' as const })),
       ...spec.expressionIndexes.map((object) => ({ object, field: 'expressionIndexes' as const })),

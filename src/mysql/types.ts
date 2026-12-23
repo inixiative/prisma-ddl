@@ -7,12 +7,24 @@ import type {
   VerifyResult,
 } from '../types';
 
+/** One part of an index's key: a whole column, or a SQL expression that is not a plain column. */
+export type MysqlIndexKeyPart = { readonly column: string } | { readonly expression: string };
+
 export type MysqlExpressionIndex = {
-  /** SQL functional key part expression (must not fold to a plain column reference). */
-  readonly expression: string;
   /** Whether the functional index enforces uniqueness. */
   readonly unique?: boolean;
-};
+} & (
+  | {
+      /** The one key part, as SQL (must not fold to a plain column reference). */
+      readonly expression: string;
+      readonly keyParts?: never;
+    }
+  | {
+      /** The key parts in index order, at least one of them an expression. */
+      readonly keyParts: readonly MysqlIndexKeyPart[];
+      readonly expression?: never;
+    }
+);
 
 export type MysqlTableDdl = {
   readonly checkConstraints?: Readonly<Record<string, string>>;
