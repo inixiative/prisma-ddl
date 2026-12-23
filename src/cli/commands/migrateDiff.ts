@@ -120,7 +120,6 @@ export const migrateDiff = async (
     exitCodeAsked && (diff.code === DIFF_NOT_EMPTY || ddlChanged) ? DIFF_NOT_EMPTY : 0;
 
   if (values.script && output) {
-    mkdirSync(dirname(output), { recursive: true });
     const inMigrationFolder = basename(output) === 'migration.sql';
     writeMigrationWithDdl(
       handle,

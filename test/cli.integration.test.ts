@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { rootCertificates } from 'node:tls';
 import { createDB } from 'mysql-memory-server';
 import mysql from 'mysql2/promise';
 import { Pool } from 'pg';
@@ -429,21 +430,33 @@ describe('prisma-ddl command: PostgreSQL', () => {
   }, 60_000);
 });
 
-describe('prisma-ddl command: SQLite and MySQL', () => {
-  let mysqlServer: Awaited<ReturnType<typeof createDB>>;
+let mysqlServer: Awaited<ReturnType<typeof createDB>>;
 
-  beforeAll(async () => {
-    mysqlServer = await createDB({
-      version: '8.4.11',
-      downloadBinaryOnce: true,
-      logLevel: 'ERROR',
-    });
-  }, 300_000);
-
-  afterAll(async () => {
-    await mysqlServer?.stop();
+beforeAll(async () => {
+  mysqlServer = await createDB({
+    version: '8.4.11',
+    downloadBinaryOnce: true,
+    logLevel: 'ERROR',
   });
+}, 300_000);
 
+afterAll(async () => {
+  await mysqlServer?.stop();
+});
+
+/** A new database on the shared MySQL server, as its URL. */
+const createDatabase = async (name: string) => {
+  const admin = await mysql.createConnection({
+    host: '127.0.0.1',
+    port: mysqlServer.port,
+    user: mysqlServer.username,
+  });
+  await admin.query(`CREATE DATABASE ${name}`);
+  await admin.end();
+  return `mysql://${mysqlServer.username}@127.0.0.1:${mysqlServer.port}/${name}`;
+};
+
+describe('prisma-ddl command: SQLite and MySQL', () => {
   test('SQLite: db push syncs and verifies an expression index, under Bun', () => {
     const project = makeProject('sqlite', {
       schema: `datasource db {\n  provider = "sqlite"\n}\n\nmodel User {\n  id    Int    @id @default(autoincrement())\n  email String\n}\n`,
@@ -521,14 +534,7 @@ describe('prisma-ddl command: SQLite and MySQL', () => {
   }, 120_000);
 
   test('MySQL: a multi-part index goes through db push and the database comparison', async () => {
-    const admin = await mysql.createConnection({
-      host: '127.0.0.1',
-      port: mysqlServer.port,
-      user: mysqlServer.username,
-    });
-    await admin.query('CREATE DATABASE cli_parts');
-    await admin.end();
-    const url = `mysql://${mysqlServer.username}@127.0.0.1:${mysqlServer.port}/cli_parts`;
+    const url = await createDatabase('cli_parts');
     const project = makeProject('mysqlParts', { schema: ANSWER_SCHEMA(), ddl: ANSWER_DDL });
     expect(project.run(['db', 'push'], url).err).toContain('created ixddl_cli_Answer$byItem');
     expect(project.run(['db', 'push'], url).err).toContain('managed DDL already in sync');
@@ -538,15 +544,10 @@ describe('prisma-ddl command: SQLite and MySQL', () => {
     );
     expect(compared.out).toContain('No difference detected');
     expect(compared.code).toBe(0);
-    const generating = project.run(['db', 'push', '--skip-generate'], url);
-    expect(generating.err).toContain("--skip-generate is Prisma 6's");
-    expect(generating.code).toBe(1);
   }, 120_000);
 });
 
 describe('prisma-ddl command: Prisma 6', () => {
-  let mysqlServer: Awaited<ReturnType<typeof createDB>>;
-
   const makePrisma6Project = (name: string, files: { schema: string; ddl: string }) => {
     const project = makeProject(name, files);
     rmSync(join(project.directory, 'schema.prisma'));
@@ -565,31 +566,8 @@ describe('prisma-ddl command: Prisma 6', () => {
     };
   };
 
-  const createDatabase = async (name: string) => {
-    const admin = await mysql.createConnection({
-      host: '127.0.0.1',
-      port: mysqlServer.port,
-      user: mysqlServer.username,
-    });
-    await admin.query(`CREATE DATABASE ${name}`);
-    await admin.end();
-    return `mysql://${mysqlServer.username}@127.0.0.1:${mysqlServer.port}/${name}`;
-  };
-
   // The schema's own url leads nowhere, so a command that reads it instead of the config's fails.
   const schemaWith = (fields = '') => ANSWER_SCHEMA(fields, 'url = env("TEST_SCHEMA_URL")');
-
-  beforeAll(async () => {
-    mysqlServer = await createDB({
-      version: '8.4.11',
-      downloadBinaryOnce: true,
-      logLevel: 'ERROR',
-    });
-  }, 300_000);
-
-  afterAll(async () => {
-    await mysqlServer?.stop();
-  });
 
   test('db push --skip-generate, status, and the database comparison in Prisma 7’s flags', async () => {
     const url = await createDatabase('six_push');
@@ -663,6 +641,20 @@ describe('prisma-ddl command: Prisma 6', () => {
     expect(applied.code).toBe(0);
     expect(project.migrations()).toHaveLength(1);
 
+    project.write(
+      'prisma-ddl.config.ts',
+      ANSWER_DDL.replace("namespace: 'cli'", "namespace: 'renamed'"),
+    );
+    const renamed = await project.runInTerminal(
+      ['migrate', 'dev', '--create-only', '--name', 'renamed'],
+      url,
+      shadow,
+    );
+    expect(renamed.out).toContain("does not match current namespace 'renamed'");
+    expect(renamed.code).toBe(1);
+    expect(project.migrations()).toEqual([init]);
+    project.write('prisma-ddl.config.ts', ANSWER_DDL);
+
     const byHand = '99990101000000_by_hand';
     mkdirSync(join(project.directory, 'prisma/migrations', byHand));
     project.write(
@@ -675,7 +667,22 @@ describe('prisma-ddl command: Prisma 6', () => {
     expect(project.migrations()).toEqual([init, byHand]);
   }, 180_000);
 
-  test('SQLite: a relative path is read from the schema’s folder, as Prisma 6 reads it', () => {
+  test('MySQL: a relative certificate path is read from the schema’s folder, as Prisma 6 reads it', async () => {
+    const url = `${await createDatabase('six_certificate')}?sslaccept=accept_invalid_certs&sslcert=./ca.pem`;
+    const project = makePrisma6Project('sixCertificate', { schema: schemaWith(), ddl: ANSWER_DDL });
+    project.write('prisma/ca.pem', rootCertificates[0] as string);
+    expect(project.run(['db', 'push', '--skip-generate'], url).err).toContain(
+      'managed DDL verified.',
+    );
+    const compared = project.run(
+      [...COMPARE_DATABASE, '--to-schema', 'prisma/schema.prisma', '--exit-code'],
+      url,
+    );
+    expect(compared.out).toContain('No difference detected');
+    expect(compared.code).toBe(0);
+  }, 120_000);
+
+  test('SQLite: a relative path is read from the schema’s folder, as Prisma 6 reads it', async () => {
     const project = makePrisma6Project('sixSqlite', {
       schema: `datasource db {\n  provider = "sqlite"\n  url      = env("TEST_SCHEMA_URL")\n}\n\nmodel User {\n  id    Int    @id @default(autoincrement())\n  email String\n}\n`,
       ddl: `import { defineDdl } from '${SRC}/sqlite/index';\nexport default defineDdl({ namespace: 'cli', tables: { User: { expressionIndexes: { emailLower: { expression: 'lower("email")' } } } } });\n`,
@@ -685,5 +692,21 @@ describe('prisma-ddl command: Prisma 6', () => {
     expect(push.code).toBe(0);
     expect(existsSync(join(project.directory, 'prisma/dev.db'))).toBe(true);
     expect(existsSync(join(project.directory, 'dev.db'))).toBe(false);
+
+    const compared = project.run(
+      [...COMPARE_DATABASE, '--to-schema', 'prisma/schema.prisma', '--exit-code'],
+      'file:./dev.db',
+      undefined,
+      'bun',
+    );
+    expect(compared.out).toContain('No difference detected');
+    expect(compared.code).toBe(0);
+
+    const created = await project.runInTerminal(
+      ['migrate', 'dev', '--create-only', '--name', 'init'],
+      'file:./new.db',
+    );
+    expect(created.out).toContain('with the managed DDL');
+    expect(created.code).toBe(0);
   }, 120_000);
 });

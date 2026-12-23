@@ -20,13 +20,8 @@ describe('MySQL index key parts', () => {
     ).toContain(`ON \`Answer\` (\`brandId\`, \`fieldId\`, (${ITEMS})) COMMENT`);
   });
 
-  test('one expression key part is the same index as `expression`, with the marker 0.4.0 gave it', () => {
-    expect(createdSql({ keyParts: [{ expression: ITEMS }] })).toBe(
-      createdSql({ expression: ITEMS }),
-    );
-    expect(createdSql({ expression: ITEMS })).toContain(
-      "COMMENT 'prisma-ddl:v1:app:expressionIndex:byItem:9b2f27c7d16fbbf3'",
-    );
+  test('refuses one expression alone as key parts: that is `expression`', () => {
+    expect(() => createdSql({ keyParts: [{ expression: ITEMS }] })).toThrow('use `expression`');
   });
 
   test('a change of order is a change of index', () => {

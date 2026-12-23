@@ -22,6 +22,7 @@ import {
   renderMysqlCheckDropSql,
   renderMysqlExpressionIndexCreateSql,
   renderMysqlIndexDropSql,
+  renderMysqlKeyParts,
 } from './render';
 import { dropManagedMysqlDdl, syncMysqlDdl } from './sync';
 import type { MysqlDdlDefinition, MysqlDdlHandle } from './types';
@@ -147,16 +148,15 @@ export const defineDdl = (input: MysqlDdlDefinition): MysqlDdlHandle => {
     // A check that uses only the column goes with it; an index's expression stops the drop, and its
     // plain key part is taken out of the index without a word.
     const declared = [
-      ...spec.checks.map((object) => ({ object, field: 'checkConstraints' as const })),
-      ...spec.expressionIndexes.map((object) => ({ object, field: 'expressionIndexes' as const })),
+      ...spec.checks.map((object) => ({ object, sql: object.expression })),
+      ...spec.expressionIndexes.map((object) => ({
+        object,
+        sql: renderMysqlKeyParts(object.keyParts),
+      })),
     ];
-    for (const { object, field } of declared) {
+    for (const { object, sql } of declared) {
       const column = [...(droppedColumns.get(object.table) ?? [])].find((name) =>
-        declarationUsesColumn(
-          definition.tables?.[object.table]?.[field]?.[object.key],
-          name,
-          'mysql',
-        ),
+        declarationUsesColumn(sql, name, 'mysql'),
       );
       if (column !== undefined)
         throw new DdlError(

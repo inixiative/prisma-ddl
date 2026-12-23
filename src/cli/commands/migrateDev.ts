@@ -80,6 +80,9 @@ export const migrateDev = async (
     }
   }
 
+  // why: read before Prisma creates the folder, so a refusal leaves no migration behind
+  const previous = migratedDefinition(handle, project.migrationsDir);
+  const { before, after } = handle.migrationSqlParts(previous);
   const existing = migrationNames(project.migrationsDir);
   const code = runPrisma(project, [
     'migrate',
@@ -93,8 +96,6 @@ export const migrateDev = async (
 
   const sqlPath = migrationSqlPath(project.migrationsDir, created);
   const prismaSql = readFileSync(sqlPath, 'utf8');
-  const previous = migratedDefinition(handle, project.migrationsDir, created);
-  const { before, after } = handle.migrationSqlParts(previous);
   if (!createOnly && hasNoStatements(prismaSql) && !before && !after) {
     rmSync(join(project.migrationsDir, created), { recursive: true });
     say(`nothing to migrate; removed the empty ${created}.`);

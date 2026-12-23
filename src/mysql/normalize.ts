@@ -72,7 +72,7 @@ const normalizeKeyPart = (label: string, part: MysqlIndexKeyPart): MysqlIndexKey
     : { expression: assertSqlExpression(`${label}.expression`, part.expression) };
 };
 
-/** `expression` is short for a single expression key part. */
+/** The index's key in order: the one `expression`, or `keyParts`. */
 const normalizeKeyParts = (
   label: string,
   index: MysqlExpressionIndex,
@@ -91,10 +91,10 @@ const normalizeKeyParts = (
       'invalidDefinition',
       `${label}.keyParts needs at least one { expression }; declare an index of plain columns in schema.prisma`,
     );
-  if (keyParts.length > 1 && startsWithExpression({ keyParts }))
+  if (startsWithExpression({ keyParts }))
     throw new DdlError(
       'invalidDefinition',
-      `${label}.keyParts must start with a { column }: Prisma takes the parts after a leading expression for parts of another index`,
+      `${label}.keyParts must start with a { column }: Prisma takes the parts after a leading expression for parts of another index. For one expression alone, use \`expression\``,
     );
   return keyParts;
 };
@@ -107,7 +107,9 @@ const startsWithExpression = ({ keyParts }: Pick<NormalizedMysqlExpressionIndex,
  * expression after a column when it reaches the next index, unless that one starts with an
  * expression. It then takes the first for a plain index the schema does not have, and drops it.
  */
-const assertPrismaSetsAside = (indexes: readonly NormalizedMysqlExpressionIndex[]): void => {
+const assertExpressionFirstIndexesSortFirst = (
+  indexes: readonly NormalizedMysqlExpressionIndex[],
+): void => {
   const byName = [...indexes].sort((a, b) =>
     Buffer.compare(Buffer.from(a.objectName), Buffer.from(b.objectName)),
   );
@@ -163,17 +165,13 @@ export const normalizeMysqlInput = (input: MysqlDdlDefinition): NormalizedMysqlS
       const unique =
         assertOptionalBoolean(`tables.${table}.expressionIndexes.${key}.unique`, idx.unique) ??
         false;
-      const [onlyPart] = keyParts;
       const digest = specDigest([
         'mysql',
         'expressionIndex',
         table,
         key,
         unique,
-        // why: indexes created before key parts existed carry a digest of the bare expression
-        keyParts.length === 1 && onlyPart && 'expression' in onlyPart
-          ? onlyPart.expression
-          : keyParts,
+        idx.expression?.trim() ?? keyParts,
       ]);
       const marker = formatMarker(namespace, 'expressionIndex', key, digest);
       if (Buffer.byteLength(marker, 'utf8') > MYSQL_MAX_INDEX_COMMENT_BYTES) {
@@ -193,7 +191,7 @@ export const normalizeMysqlInput = (input: MysqlDdlDefinition): NormalizedMysqlS
         marker,
       });
     }
-    assertPrismaSetsAside(tableIndexes);
+    assertExpressionFirstIndexesSortFirst(tableIndexes);
     expressionIndexes.push(...tableIndexes);
   }
 

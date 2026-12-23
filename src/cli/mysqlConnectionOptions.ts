@@ -20,7 +20,7 @@ export type MysqlConnectionOptions = {
 };
 
 /** A user, password or host as Prisma decodes it: a `%` with no two hex digits after it stands for itself. Prisma does not decode the database name. */
-const decoded = (part: string): string => {
+const decodeUrlPart = (part: string): string => {
   try {
     return decodeURIComponent(part.replace(/%(?![0-9a-f]{2})/gi, '%25'));
   } catch {
@@ -52,10 +52,10 @@ export const mysqlConnectionOptions = (
   const fileAt = (path: string): Buffer => readFileSync(resolve(databaseUrlRoot, path));
 
   return {
-    host: decoded(url.hostname.replace(/^\[|\]$/g, '')),
+    host: decodeUrlPart(url.hostname.replace(/^\[|\]$/g, '')),
     port: Number(url.port || 3306),
-    user: decoded(url.username),
-    password: decoded(url.password),
+    user: decodeUrlPart(url.username),
+    password: decodeUrlPart(url.password),
     database: url.pathname.slice(1),
     ...(socket ? { socketPath: socket.replace(/[()]/g, '') } : {}),
     ...(connectTimeout ? { connectTimeout: Number(connectTimeout) * 1000 } : {}),

@@ -349,7 +349,7 @@ Each declaration is one index. On PostgreSQL and SQLite its key is one expressio
 | Option | Type | Default | PostgreSQL | MySQL | SQLite | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | `expression` | `string` | required (on MySQL, or `keyParts`) | Yes | Yes | Yes | Must not reduce to a bare column. |
-| `keyParts` | `({ column: string } \| { expression: string })[]` | none | No | Yes | No | In place of `expression`. A `{ column }` first and at least one `{ expression }`; `[{ expression }]` is the same index as `expression`. |
+| `keyParts` | `({ column: string } \| { expression: string })[]` | none | No | Yes | No | In place of `expression`. A `{ column }` first and at least one `{ expression }`. |
 | `unique` | `boolean` | `false` | Yes (only with `method: 'btree'`) | Yes | Yes | |
 | `where` | `string` | none | Yes | No | Yes | Partial index predicate. |
 | `method` | `'btree' \| 'gin' \| 'gist' \| 'hash'` | `'btree'` | Yes | No | No | |
