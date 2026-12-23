@@ -165,6 +165,7 @@ export default defineDdl({
   tables: {
     Answer: {
       expressionIndexes: {
+        brandLower: { expression: 'LOWER(\`brandId\`)' },
         byItem: {
           keyParts: [
             { column: 'brandId' },
@@ -661,6 +662,17 @@ describe('prisma-ddl command: Prisma 6', () => {
     expect(applied.out).toContain('already in sync');
     expect(applied.code).toBe(0);
     expect(project.migrations()).toHaveLength(1);
+
+    const byHand = '99990101000000_by_hand';
+    mkdirSync(join(project.directory, 'prisma/migrations', byHand));
+    project.write(
+      `prisma/migrations/${byHand}/migration.sql`,
+      'CREATE INDEX `lowerField` ON `Answer` ((LOWER(`fieldId`)));',
+    );
+    const refused = await project.runInTerminal(['migrate', 'dev', '--name', 'next'], url, shadow);
+    expect(refused.out).toContain("Prisma drops 'ixddl_cli_Answer$byItem'");
+    expect(refused.code).toBe(1);
+    expect(project.migrations()).toEqual([init, byHand]);
   }, 180_000);
 
   test('SQLite: a relative path is read from the schema’s folder, as Prisma 6 reads it', () => {

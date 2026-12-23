@@ -30,11 +30,15 @@ describe('MySQL index key parts', () => {
   });
 
   test('a change of order is a change of index', () => {
-    const before = defineWith({ keyParts: [{ column: 'brandId' }, { expression: ITEMS }] });
-    const after = defineWith({ keyParts: [{ expression: ITEMS }, { column: 'brandId' }] });
-    const { before: drops, after: creates } = after.migrationSqlParts(before.definition);
+    const partsFrom = (...columns: string[]) =>
+      defineWith({
+        keyParts: [...columns.map((column) => ({ column })), { expression: ITEMS }],
+      });
+    const { before: drops, after: creates } = partsFrom('fieldId', 'brandId').migrationSqlParts(
+      partsFrom('brandId', 'fieldId').definition,
+    );
     expect(drops).toContain('DROP INDEX');
-    expect(creates).toContain(`((${ITEMS}), \`brandId\`)`);
+    expect(creates).toContain(`(\`fieldId\`, \`brandId\`, (${ITEMS}))`);
   });
 
   test('refuses key parts that say nothing, too much, or only plain columns', () => {
@@ -47,12 +51,59 @@ describe('MySQL index key parts', () => {
       [{ keyParts: [{}] }, 'keyParts[0].expression'],
       [{ keyParts: [{ expression: ITEMS }, null] }, 'keyParts[1] must be an object'],
       [{ keyParts: [{ expression: ITEMS, length: 10 }] }, "'length'"],
+      [{ keyParts: [{ expression: ITEMS }, { column: 'brandId' }] }, 'start with a { column }'],
+      [
+        { keyParts: [{ expression: 'LOWER(`a`)' }, { expression: ITEMS }] },
+        'start with a { column }',
+      ],
     ];
     for (const [byItem, message] of cases) {
       const define = () => defineWith(byItem as MysqlExpressionIndex);
       expect(define).toThrow(DdlError);
       expect(define).toThrow(message);
     }
+  });
+
+  test('refuses an order of names in which Prisma would drop one of a table’s indexes', () => {
+    const byItem = { keyParts: [{ column: 'brandId' }, { expression: ITEMS }] };
+    const emailLower = { expression: 'LOWER(`email`)' };
+    const define = (expressionIndexes: Record<string, MysqlExpressionIndex>) =>
+      defineDdl({ namespace: 'app', tables: { Answer: { expressionIndexes } } });
+    const refused = () => define({ emailLower, byItem });
+    expect(refused).toThrow(DdlError);
+    expect(refused).toThrow(
+      "Prisma would drop 'byItem': the next index by name, 'emailLower', starts with an expression",
+    );
+    expect(() => define({ a: emailLower, b: byItem, c: byItem, d: emailLower })).toThrow(
+      "Prisma would drop 'c'",
+    );
+    expect(() => define({ Byte: byItem, a: byItem })).not.toThrow();
+    // Prisma orders names by their bytes, so a capital comes first.
+    expect(() => define({ byItem, EmailLower: emailLower })).not.toThrow();
+    expect(() =>
+      defineDdl({
+        namespace: 'app',
+        tables: {
+          Answer: { expressionIndexes: { byItem } },
+          Brand: { expressionIndexes: { emailLower } },
+        },
+      }),
+    ).not.toThrow();
+  });
+
+  test('refuses a migration in which Prisma drops a managed index', () => {
+    const ddl = defineWith({ keyParts: [{ column: 'brandId' }, { expression: ITEMS }] });
+    for (const name of ['ixddl_app_Answer$byItem', 'ixddl_app_Answer$removedSince'])
+      expect(() =>
+        ddl.composeMigrationSql(
+          ddl.definition,
+          `-- DropIndex\nDROP INDEX \`${name}\` ON \`Answer\`;`,
+        ),
+      ).toThrow(`Prisma drops '${name}'`);
+    for (const name of ['Answer_brandId_idx', 'ixddl_other_Answer$byItem'])
+      expect(
+        ddl.composeMigrationSql(ddl.definition, `DROP INDEX \`${name}\` ON \`Answer\`;`),
+      ).toContain(name);
   });
 
   test('refuses a migration that drops a column any key part uses', () => {

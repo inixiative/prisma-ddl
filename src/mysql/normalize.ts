@@ -91,7 +91,34 @@ const normalizeKeyParts = (
       'invalidDefinition',
       `${label}.keyParts needs at least one { expression }; declare an index of plain columns in schema.prisma`,
     );
+  if (keyParts.length > 1 && startsWithExpression({ keyParts }))
+    throw new DdlError(
+      'invalidDefinition',
+      `${label}.keyParts must start with a { column }: Prisma takes the parts after a leading expression for parts of another index`,
+    );
   return keyParts;
+};
+
+const startsWithExpression = ({ keyParts }: Pick<NormalizedMysqlExpressionIndex, 'keyParts'>) =>
+  keyParts[0] !== undefined && 'expression' in keyParts[0];
+
+/**
+ * Prisma reads a table's indexes in the byte order of their names and sets aside one with an
+ * expression after a column when it reaches the next index, unless that one starts with an
+ * expression. It then takes the first for a plain index the schema does not have, and drops it.
+ */
+const assertPrismaSetsAside = (indexes: readonly NormalizedMysqlExpressionIndex[]): void => {
+  const byName = [...indexes].sort((a, b) =>
+    Buffer.compare(Buffer.from(a.objectName), Buffer.from(b.objectName)),
+  );
+  for (const [position, index] of byName.entries()) {
+    const next = byName[position + 1];
+    if (!next || startsWithExpression(index) || !startsWithExpression(next)) continue;
+    throw new DdlError(
+      'invalidDefinition',
+      `tables.${index.table}.expressionIndexes: Prisma would drop '${index.key}': the next index by name, '${next.key}', starts with an expression. Rename one so that every index that starts with an expression comes before those that start with a column (capitals sort first)`,
+    );
+  }
 };
 
 export const normalizeMysqlInput = (input: MysqlDdlDefinition): NormalizedMysqlSpec => {
@@ -103,6 +130,7 @@ export const normalizeMysqlInput = (input: MysqlDdlDefinition): NormalizedMysqlS
   const expressionIndexes: NormalizedMysqlExpressionIndex[] = [];
 
   for (const [tableName, tableDef] of Object.entries(input.tables ?? {})) {
+    const tableIndexes: NormalizedMysqlExpressionIndex[] = [];
     const table = assertIdentifier('table name', tableName);
     assertNoUnknownKeys(
       `tables.${table}`,
@@ -154,7 +182,7 @@ export const normalizeMysqlInput = (input: MysqlDdlDefinition): NormalizedMysqlS
           `tables.${table}.expressionIndexes.${key}: its MySQL index comment exceeds ${MYSQL_MAX_INDEX_COMMENT_BYTES} bytes; shorten the namespace or the key`,
         );
       }
-      expressionIndexes.push({
+      tableIndexes.push({
         kind: 'expressionIndex',
         table,
         key,
@@ -165,6 +193,8 @@ export const normalizeMysqlInput = (input: MysqlDdlDefinition): NormalizedMysqlS
         marker,
       });
     }
+    assertPrismaSetsAside(tableIndexes);
+    expressionIndexes.push(...tableIndexes);
   }
 
   assertUniqueObjectNames(

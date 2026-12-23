@@ -2,8 +2,12 @@ import { declarationUsesColumn } from '../declarationUsesColumn';
 import { copyPlainDefinition } from '../definitionCopy';
 import { DdlError } from '../errors';
 import { type MigrationChangeDialect, makeMigrationChangeMethods } from '../migrationChanges';
-import { managedObjectName } from '../naming';
-import { extractTableChanges, spliceDdlIntoSql } from '../prismaMigrations';
+import { managedObjectName, managedPrefix } from '../naming';
+import {
+  extractDroppedMysqlIndexes,
+  extractTableChanges,
+  spliceDdlIntoSql,
+} from '../prismaMigrations';
 import { makeVerifyOrThrow, previousSpecOf, renderSpecDelta } from '../reconcile';
 import type { MigrationSqlParts } from '../types';
 import {
@@ -120,6 +124,14 @@ export const defineDdl = (input: MysqlDdlDefinition): MysqlDdlHandle => {
     previous: MysqlDdlDefinition | null,
     prismaMigrationSql = '',
   ): string => {
+    const droppedIndex = extractDroppedMysqlIndexes(prismaMigrationSql).find((name) =>
+      name.startsWith(managedPrefix(spec.namespace)),
+    );
+    if (droppedIndex !== undefined)
+      throw new DdlError(
+        'invalidDefinition',
+        `Prisma drops '${droppedIndex}', an index prisma-ddl manages, because the next index by name starts with an expression. Rename that index to come before '${droppedIndex}'`,
+      );
     const { dropped, droppedColumns } = extractTableChanges(
       prismaMigrationSql,
       'mysql',

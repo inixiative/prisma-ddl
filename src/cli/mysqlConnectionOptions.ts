@@ -3,7 +3,11 @@ import { resolve } from 'node:path';
 import { rootCertificates } from 'node:tls';
 
 export type MysqlConnectionOptions = {
-  readonly uri: string;
+  readonly host: string;
+  readonly port: number;
+  readonly user: string;
+  readonly password: string;
+  readonly database: string;
   readonly socketPath?: string;
   readonly connectTimeout?: number;
   readonly ssl?: {
@@ -15,46 +19,44 @@ export type MysqlConnectionOptions = {
   };
 };
 
-/** Prisma's options for the engine's own pool and statements, which one short connection has no use for. */
-const ENGINE_ONLY_OPTIONS = [
-  'connection_limit',
-  'pool_timeout',
-  'socket_timeout',
-  'prefer_socket',
-  'statement_cache_size',
-  'max_connection_lifetime',
-  'max_idle_connection_lifetime',
-];
+/** A user, password or host as Prisma decodes it: a `%` with no two hex digits after it stands for itself. Prisma does not decode the database name. */
+const decoded = (part: string): string => {
+  try {
+    return decodeURIComponent(part.replace(/%(?![0-9a-f]{2})/gi, '%25'));
+  } catch {
+    return part;
+  }
+};
 
 /**
- * The options in Prisma's MySQL URL, as `mysql2` takes them. `mysql2` ignores the names it does not
- * know, so `sslaccept` left in the URL would connect without TLS. Any TLS option turns TLS on, and
- * only `sslaccept=strict` checks the server's certificate and host name, as in Prisma.
+ * The connection Prisma's MySQL URL describes, as `mysql2` takes it. `mysql2` reads a URL its own
+ * way: it would connect without TLS for `sslaccept`, and throws on some options Prisma ignores.
+ * Any TLS option turns TLS on, and only `sslaccept=strict` checks the server's certificate and host
+ * name, as in Prisma.
  */
 export const mysqlConnectionOptions = (
   databaseUrl: string,
   databaseUrlRoot: string,
 ): MysqlConnectionOptions => {
   const url = new URL(databaseUrl);
-  const take = (name: string): string | undefined => {
-    const value = url.searchParams.getAll(name).at(-1);
-    url.searchParams.delete(name);
-    return value;
-  };
-  for (const name of ENGINE_ONLY_OPTIONS) take(name);
-  const accept = take('sslaccept');
-  const certificate = take('sslcert');
-  const identity = take('sslidentity');
-  const passphrase = take('sslpassword');
-  const socket = take('socket');
-  const connectTimeout = take('connect_timeout');
+  const optionOf = (name: string): string | undefined => url.searchParams.getAll(name).at(-1);
+  const accept = optionOf('sslaccept');
+  const certificate = optionOf('sslcert');
+  const identity = optionOf('sslidentity');
+  const passphrase = optionOf('sslpassword');
+  const socket = optionOf('socket');
+  const connectTimeout = optionOf('connect_timeout');
 
   const usesTls = [accept, certificate, identity, passphrase].some((value) => value !== undefined);
   const strict = accept === 'strict';
   const fileAt = (path: string): Buffer => readFileSync(resolve(databaseUrlRoot, path));
 
   return {
-    uri: url.toString(),
+    host: decoded(url.hostname.replace(/^\[|\]$/g, '')),
+    port: Number(url.port || 3306),
+    user: decoded(url.username),
+    password: decoded(url.password),
+    database: url.pathname.slice(1),
     ...(socket ? { socketPath: socket.replace(/[()]/g, '') } : {}),
     ...(connectTimeout ? { connectTimeout: Number(connectTimeout) * 1000 } : {}),
     ...(usesTls

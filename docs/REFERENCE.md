@@ -96,7 +96,7 @@ The command runs your project's own Prisma CLI, with Prisma's flags, on the data
 | Command | Prisma runs | prisma-ddl adds |
 | --- | --- | --- |
 | `prisma-ddl db push` | `prisma db push` | Before: (PostgreSQL) creates the database if it is missing (when `extensions` is non-empty) and installs the extensions, so a `gin_trgm_ops` index in `schema.prisma` can build. After: `sync` (replacing changed objects and dropping removed ones), then `verify`. |
-| `prisma-ddl migrate dev` | `prisma migrate dev --create-only` | Writes the managed DDL that changed into the new migration and saves the change as `ddl.change.json` beside it, then stops so you can read the SQL. The next run applies pending migrations, verifies, and creates the next migration only if the schema or the DDL changed since; it never asks for a name for a migration it would throw away. `--create-only` only creates. |
+| `prisma-ddl migrate dev` | `prisma migrate dev --create-only` | Writes the managed DDL that changed into the new migration and saves the change as `ddl.change.json` beside it, then stops so you can read the SQL. The next run applies pending migrations, verifies, and creates the next migration only if the schema or the DDL changed since; it never asks for a name for a migration it would throw away. A migration whose managed DDL cannot be written is removed again, with the reason. `--create-only` only creates. |
 | `prisma-ddl migrate deploy` | `prisma migrate deploy` | Before, on a database that already has migrations: builds `CONCURRENTLY` the pending migrations' new indexes on existing tables that were composed with `concurrentIndexes` on (their `CREATE INDEX IF NOT EXISTS` statements). After: `verify`. |
 | `prisma-ddl migrate status` | `prisma migrate status` | Also checks every managed object, and fails on one that is missing, drifted or orphaned. |
 | `prisma-ddl migrate diff` | `prisma migrate diff` | From `--from-empty` or `--from-migrations` to `--to-schema`: the managed DDL in the summary, or spliced into the `--script`; `-o <folder>/migration.sql` also saves that folder's `ddl.change.json`. From `--from-config-datasource` to `--to-schema`: every managed object checked against the config, and what does not match listed in the summary (no `--script`). `--exit-code` counts a DDL difference as a difference, so `prisma-ddl migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code` asks whether a database matches both the schema and the DDL. |
@@ -115,9 +115,9 @@ export default {
 };
 ```
 
-`db push` also takes Prisma 6's `--skip-generate`. On Prisma 6, `migrate diff` takes a database URL only as an argument, so `--from-config-datasource` and `--from-migrations` put it on Prisma's command line, where other processes on the machine can read it.
+`db push` also takes Prisma 6's `--skip-generate`. `migrate dev` does not generate the client, on either version: run `prisma generate` after it. On Prisma 6, `migrate diff` takes a database URL only as an argument, so `--from-config-datasource` and `--from-migrations` put it on Prisma's command line, where other processes on the machine can read it.
 
-**MySQL connection options.** `mysql2` does not know Prisma's URL options, so prisma-ddl passes on what they mean: `sslaccept`, `sslcert`, `sslidentity`, `sslpassword`, `socket` and `connect_timeout`. Any of the TLS options turns TLS on, and only `sslaccept=strict` checks the server's certificate and host name, as in Prisma. The options for Prisma's own connection pool are left out.
+**MySQL connection options.** `mysql2` does not know Prisma's URL options, so prisma-ddl passes on what they mean: `sslaccept`, `sslcert`, `sslidentity`, `sslpassword`, `socket` and `connect_timeout`. Any of the TLS options turns TLS on, and only `sslaccept=strict` checks the server's certificate and host name, as in Prisma. Every other option is ignored, as Prisma ignores the ones it does not know.
 
 **Baselining** an existing database is Prisma's recipe with the first step through `prisma-ddl`:
 
@@ -342,14 +342,14 @@ ALTER TABLE `Invoice` DROP CHECK `ixddl_app_Invoice$nonnegativeAmount`;
 
 **What it is.** An index over the result of an expression rather than a bare column: case-insensitive lookups (`lower("email")`), a value pulled out of JSON, a PostGIS geometry built from columns, a trigram index over a normalised string. With `unique: true` it enforces uniqueness of the expression (for example case-insensitive unique emails). Use `schema.prisma` for every index over plain columns, including Prisma's native `GIN` / `BRIN` / partial unique indexes (behind the `partialIndexes` preview); the library refuses to create an "expression" index that turns out to be a plain column, because Prisma would treat it as its own and drop it.
 
-Each declaration is one index. On PostgreSQL and SQLite its key is one expression. On MySQL it can have several parts, `keyParts`, in index order: whole columns and at least one expression.
+Each declaration is one index. On PostgreSQL and SQLite its key is one expression. On MySQL it can have several parts, `keyParts`, in index order: a whole column first, then columns and at least one expression.
 
 **Shape.**
 
 | Option | Type | Default | PostgreSQL | MySQL | SQLite | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | `expression` | `string` | required (on MySQL, or `keyParts`) | Yes | Yes | Yes | Must not reduce to a bare column. |
-| `keyParts` | `({ column: string } \| { expression: string })[]` | none | No | Yes | No | In place of `expression`. At least one `{ expression }`; `[{ expression }]` is the same index as `expression`. |
+| `keyParts` | `({ column: string } \| { expression: string })[]` | none | No | Yes | No | In place of `expression`. A `{ column }` first and at least one `{ expression }`; `[{ expression }]` is the same index as `expression`. |
 | `unique` | `boolean` | `false` | Yes (only with `method: 'btree'`) | Yes | Yes | |
 | `where` | `string` | none | Yes | No | Yes | Partial index predicate. |
 | `method` | `'btree' \| 'gin' \| 'gist' \| 'hash'` | `'btree'` | Yes | No | No | |
@@ -404,6 +404,7 @@ User: {
 
 - **PostgreSQL.** With `concurrentIndexes`, `sync()` uses `CREATE INDEX CONCURRENTLY` / `DROP INDEX CONCURRENTLY`. An interrupted concurrent build leaves an `INVALID` index; `verify()` reports `invalidIndex`, and the next `sync()` drops and rebuilds it (`repaired`) as long as it is unowned-but-uncommented (the state an interrupted build leaves) or carries this namespace's marker. This repair happens even without `replaceChanged`.
 - **MySQL.** Functional key parts need 8.0.13+, and multi-valued ones (`CAST(... AS ... ARRAY)`) 8.0.17+. No partial indexes. A query uses the key parts from the left, so put the columns every query fixes first. MySQL refuses to drop a column an expression uses, but takes a dropped plain column out of the index without a word, so `composeMigrationSql` refuses a migration that drops either, and `verify()` reports `catalogDrift` if it happens another way.
+- **MySQL, and what Prisma reads.** Prisma reads a table's indexes in the byte order of their names and misreads some that hold an expression. It takes the parts after a leading expression for parts of another index, so `keyParts` starts with a column. It drops an index of several parts when the next one by name starts with an expression, so `defineDdl` refuses that order: give the indexes that start with an expression the names that sort first (capitals before lower case). An index you wrote into a migration by hand can cause the same drop, and `composeMigrationSql` then refuses the migration.
 - **SQLite.** Supports `unique` and `where`. Expressions may only use deterministic functions and columns of the indexed table (SQLite rules).
 
 **Operations.**

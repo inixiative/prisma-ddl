@@ -101,13 +101,19 @@ export const migrateDev = async (
     return verify(project, handle);
   }
 
-  writeMigrationWithDdl(
-    handle,
-    sqlPath,
-    previous,
-    prismaSql,
-    join(project.migrationsDir, created, DDL_CHANGE_FILE),
-  );
+  try {
+    writeMigrationWithDdl(
+      handle,
+      sqlPath,
+      previous,
+      prismaSql,
+      join(project.migrationsDir, created, DDL_CHANGE_FILE),
+    );
+  } catch (error) {
+    // why: left behind, Prisma's SQL without the managed DDL would be applied by the next run
+    rmSync(join(project.migrationsDir, created), { recursive: true });
+    throw error;
+  }
   say(
     `wrote ${relative(project.cwd, sqlPath)} with the managed DDL. Read it, then run \`prisma-ddl migrate dev\` to apply it.`,
   );
