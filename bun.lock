@@ -15,9 +15,9 @@
         "@types/node": "^25.3.5",
         "@types/pg": "^8.15.5",
         "lefthook": "2.1.9",
-        "mysql-memory-server": "1.17.0",
-        "mysql2": "^3.16.0",
-        "pg": "^8.16.3",
+        "mysql-memory-server": "1.18.0",
+        "mysql2": "^3.27.0",
+        "pg": "^8.23.1",
         "prisma": "7.10.1",
         "tsup": "8.5.1",
         "typescript": "6.0.3",
@@ -442,7 +442,7 @@
 
     "ms": ["ms@2.1.3", "", {}, "sha512-6FlzubTLZG3J2a/NVCAleEhjzq5oxgHyaCU9yYXvcLsvoVaHJq/s5xXI6/XXP6tz7R9xAOtHnSO/tXtF3WRTlA=="],
 
-    "mysql-memory-server": ["mysql-memory-server@1.17.0", "", { "dependencies": { "semver": "^7.8.5", "signal-exit": "^4.1.0", "unzipper": "^0.12.5" }, "bin": { "mysql-memory-server": "dist/src/cli.js" } }, "sha512-dSWIrTGAPlqMVb4gB6S42X0GGq3HxH9btF+qUcWDKjgIQ0A/7U18jKaAKUF170GGTQJTSYE/9s0l1H/Vv8U7/w=="],
+    "mysql-memory-server": ["mysql-memory-server@1.18.0", "", { "dependencies": { "semver": "^7.8.5", "signal-exit": "^4.1.0", "unzipper": "^0.12.5" }, "bin": { "mysql-memory-server": "dist/src/cli.js" } }, "sha512-XxOdhpvfmMrVVTG3mveCC6eNH/k3J8/w1PPvvL1EG8jvz9TH3GR4isGv5CVeElnGjypePR7zdyo75n2GAJcyIg=="],
 
     "mysql2": ["mysql2@3.27.0", "", { "dependencies": { "aws-ssl-profiles": "^1.1.2", "generate-function": "^2.3.1", "iconv-lite": "^0.7.3", "long": "^5.3.2", "lru.min": "^1.1.5", "sql-escaper": "^1.10.0" }, "peerDependencies": { "@types/node": ">= 8" } }, "sha512-KpQtTHxL5zxnAgkxeTGxqD7IJozLIXleWLXw814ic07jY/+1N6r2CFjdvzdwGmN8hmKRbkFzWSPigEhpubliLw=="],
 
