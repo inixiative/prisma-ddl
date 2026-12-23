@@ -20,13 +20,6 @@ const DIFF_NOT_EMPTY = 2;
 
 const hasNoStatements = (sql: string): boolean => !sql.replace(/--.*$/gm, '').trim();
 
-const hasDdlToWrite = (handle: DdlHandle, project: PrismaProject): boolean => {
-  const { before, after } = handle.migrationSqlParts(
-    migratedDefinition(handle, project.migrationsDir),
-  );
-  return Boolean(before || after);
-};
-
 /** Migrations on disk the database has not recorded; `null` when the database does not exist yet. */
 const pendingMigrations = async (project: PrismaProject, handle: DdlHandle) => {
   try {
@@ -55,6 +48,10 @@ export const migrateDev = async (
 ): Promise<number> => {
   const createOnly = values['create-only'] === true;
   const projectFlags = prismaFlags(values, ['name', 'create-only']);
+  // why: read before Prisma creates the folder, so a refusal leaves no migration behind
+  const previous = migratedDefinition(handle, project.migrationsDir);
+  const { before, after } = handle.migrationSqlParts(previous);
+  const hasDdlToWrite = Boolean(before || after);
 
   if (!createOnly) {
     const pending = await pendingMigrations(project, handle);
@@ -73,16 +70,13 @@ export const migrateDev = async (
         ...prismaFlags(values, ['name', 'create-only', 'schema']),
       ]);
       if (diff.code !== DIFF_EMPTY && diff.code !== DIFF_NOT_EMPTY) return diff.code;
-      if (diff.code === DIFF_EMPTY && !hasDdlToWrite(handle, project)) {
+      if (diff.code === DIFF_EMPTY && !hasDdlToWrite) {
         say('already in sync: no schema or managed DDL change to migrate.');
         return verify(project, handle);
       }
     }
   }
 
-  // why: read before Prisma creates the folder, so a refusal leaves no migration behind
-  const previous = migratedDefinition(handle, project.migrationsDir);
-  const { before, after } = handle.migrationSqlParts(previous);
   const existing = migrationNames(project.migrationsDir);
   const code = runPrisma(project, [
     'migrate',
@@ -96,7 +90,7 @@ export const migrateDev = async (
 
   const sqlPath = migrationSqlPath(project.migrationsDir, created);
   const prismaSql = readFileSync(sqlPath, 'utf8');
-  if (!createOnly && hasNoStatements(prismaSql) && !before && !after) {
+  if (!createOnly && hasNoStatements(prismaSql) && !hasDdlToWrite) {
     rmSync(join(project.migrationsDir, created), { recursive: true });
     say(`nothing to migrate; removed the empty ${created}.`);
     return verify(project, handle);

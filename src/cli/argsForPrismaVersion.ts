@@ -13,9 +13,10 @@ const withAbsolutePaths = (project: PrismaProject, databaseUrl: string): string 
     const path = databaseUrl.slice('file:'.length);
     return isAbsolute(path) ? databaseUrl : `file:${absolute(path)}`;
   }
+  if (!URL_FILE_OPTIONS.some((option) => databaseUrl.includes(`${option}=`))) return databaseUrl;
   const url = new URL(databaseUrl);
   for (const option of URL_FILE_OPTIONS) {
-    const path = url.searchParams.get(option);
+    const path = url.searchParams.getAll(option).at(-1);
     if (path) url.searchParams.set(option, absolute(path));
   }
   return url.href;
@@ -44,7 +45,9 @@ export const argsForPrismaVersion = (
     ? project.shadowDatabaseUrl
     : undefined;
   return [
-    ...args.flatMap((arg) => PRISMA_6_DIFF_FLAGS[arg]?.(project) ?? [arg]),
+    ...args.flatMap((arg) =>
+      Object.hasOwn(PRISMA_6_DIFF_FLAGS, arg) ? PRISMA_6_DIFF_FLAGS[arg](project) : [arg],
+    ),
     ...(shadowDatabaseUrl
       ? ['--shadow-database-url', withAbsolutePaths(project, shadowDatabaseUrl)]
       : []),
