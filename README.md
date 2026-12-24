@@ -341,6 +341,10 @@ const sqliteDdl = defineSqliteDdl({
 
 Measured on `0.4.0` (`main` `b70ea02`, `bun 1.4.4`): 6,582 lines (240 KB) of production TypeScript across 46 files in `src/`; 4,259 lines (173 KB) of tests across 10 files in `test/` (143 tests, 562 assertions across 9 test suites, including live PostgreSQL, MySQL 8.4, and SQLite integration tests against Prisma 7.10.1).
 
+## Contributing
+
+Contributions are welcome. Read the [contributing guide](https://github.com/inixiative/.github/blob/main/CONTRIBUTING.md) before you open a pull request. Aron Greenspan and the inixiative project own all inixiative work, and merged contributions become theirs under the contributor agreement.
+
 ## License
 
 MIT
