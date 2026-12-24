@@ -119,6 +119,8 @@ export default {
 
 **MySQL connection options.** `mysql2` does not know Prisma's URL options, so prisma-ddl passes on what they mean: `sslaccept`, `sslcert`, `sslidentity`, `sslpassword`, `socket` and `connect_timeout`. Any of the TLS options turns TLS on, and only `sslaccept=strict` checks the server's certificate and host name, as in Prisma. Every other option is ignored, as Prisma ignores the ones it does not know.
 
+**PostgreSQL certificates.** The URL goes to `pg` as it is. `pg` reads a certificate's path from the working directory, and takes `sslcert` as the client's certificate, where Prisma takes it as the server's.
+
 **Baselining** an existing database is Prisma's recipe with the first step through `prisma-ddl`:
 
 ```sh
