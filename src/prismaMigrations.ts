@@ -407,6 +407,13 @@ export const extractTableChanges = (
   return { dropped, renamed, droppedColumns };
 };
 
+/** The names of the indexes a MySQL Prisma migration drops with `DROP INDEX`. */
+export const extractDroppedMysqlIndexes = (sql: string): readonly string[] =>
+  splitSqlStatements(sql, { dialect: 'mysql' }).flatMap((span) => {
+    const name = DROP_INDEX_RE.exec(sql.slice(span.codeStart, span.end).trim())?.[2];
+    return name === undefined ? [] : [unquoteIdentifier(name)];
+  });
+
 /** Detect tables rebuilt via SQLite `RedefineTables` (`DROP TABLE` or `ALTER TABLE ... RENAME TO`, SQLite ASCII case-insensitive). */
 export const extractRebuiltSqliteTables = (sql: string): ReadonlySet<string> => {
   const rebuilt = new Set<string>();

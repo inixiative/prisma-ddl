@@ -182,6 +182,89 @@ describe('MySQL 8.4 live integration (real mysqld)', () => {
     await empty.verifyOrThrow(conn);
   });
 
+  test('a multi-part key: syncs, verifies, is used by a query, and reports out-of-band edits', async () => {
+    await conn.execute(
+      'CREATE TABLE `Answer` (`id` INT PRIMARY KEY AUTO_INCREMENT, `brandId` VARCHAR(36) NOT NULL, `fieldId` VARCHAR(36), `items` JSON, `note` INT)',
+    );
+    const ddl = defineDdl({
+      namespace: 'parts',
+      tables: {
+        Answer: {
+          expressionIndexes: {
+            byItem: {
+              keyParts: [
+                { column: 'brandId' },
+                { column: 'fieldId' },
+                { expression: 'CAST(`items` AS CHAR(255) ARRAY)' },
+              ],
+            },
+          },
+        },
+      },
+    });
+    const name = 'ixddl_parts_Answer$byItem';
+    expect((await ddl.sync(conn)).created).toEqual([name]);
+    await ddl.verifyOrThrow(conn);
+    expect((await ddl.sync(conn, { replaceChanged: true })).unchanged).toEqual([name]);
+
+    await conn.execute(
+      `INSERT INTO \`Answer\` (\`brandId\`, \`fieldId\`, \`items\`) VALUES ('b1', 'f1', '["A", "B"]'), ('b1', 'f2', '["A"]'), ('b2', 'f1', '["A"]'), ('b1', 'f1', NULL), ('b1', 'f1', '[]')`,
+    );
+    const where = "`brandId` = 'b1' AND `fieldId` = 'f1' AND JSON_CONTAINS(`items`, '[\"A\"]')";
+    expect(
+      await conn.query(`SELECT \`id\` FROM \`Answer\` FORCE INDEX (\`${name}\`) WHERE ${where}`),
+    ).toEqual([{ id: 1 }]);
+    const [plan] = await conn.query<{ key: string; key_len: string }>(
+      `EXPLAIN SELECT \`id\` FROM \`Answer\` FORCE INDEX (\`${name}\`) WHERE ${where}`,
+    );
+    expect(plan?.key).toBe(name);
+
+    const [marker] = await conn.query<{ comment: string }>(
+      `SELECT INDEX_COMMENT AS comment FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND INDEX_NAME = '${name}' LIMIT 1`,
+    );
+    const items = '(CAST(`items` AS CHAR(255) ARRAY))';
+    for (const keyParts of [
+      `\`fieldId\`, \`brandId\`, ${items}`,
+      `\`brandId\`, ${items}`,
+      `\`brandId\`(10), \`fieldId\`, ${items}`,
+      `\`brandId\` DESC, \`fieldId\`, ${items}`,
+    ]) {
+      await conn.execute(`DROP INDEX \`${name}\` ON \`Answer\``);
+      await conn.execute(
+        `CREATE INDEX \`${name}\` ON \`Answer\` (${keyParts}) COMMENT '${marker?.comment}'`,
+      );
+      const { diagnostics } = await ddl.verify(conn);
+      expect(diagnostics.map((diagnostic) => diagnostic.code)).toEqual(['catalogDrift']);
+    }
+    expect((await ddl.sync(conn, { replaceChanged: true })).replaced).toEqual([name]);
+    await ddl.verifyOrThrow(conn);
+
+    await conn.execute('ALTER TABLE `Answer` DROP COLUMN `fieldId`');
+    const { diagnostics } = await ddl.verify(conn);
+    expect(diagnostics.map((diagnostic) => diagnostic.code)).toEqual(['catalogDrift']);
+    expect(await ddl.dropManaged(conn)).toEqual([name]);
+  });
+
+  test('a key part made descending by hand is drift, an expression as much as a column', async () => {
+    const ddl = defineDdl({
+      namespace: 'direction',
+      tables: { Invoice: { expressionIndexes: { byEmail: { expression: 'LOWER(`email`)' } } } },
+    });
+    const name = 'ixddl_direction_Invoice$byEmail';
+    await ddl.sync(conn);
+    await ddl.verifyOrThrow(conn);
+    const [marker] = await conn.query<{ comment: string }>(
+      `SELECT INDEX_COMMENT AS comment FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND INDEX_NAME = '${name}'`,
+    );
+    await conn.execute(`DROP INDEX \`${name}\` ON \`Invoice\``);
+    await conn.execute(
+      `CREATE INDEX \`${name}\` ON \`Invoice\` ((LOWER(\`email\`)) DESC) COMMENT '${marker?.comment}'`,
+    );
+    const { diagnostics } = await ddl.verify(conn);
+    expect(diagnostics.map((diagnostic) => diagnostic.code)).toEqual(['catalogDrift']);
+    await ddl.dropManaged(conn);
+  });
+
   test('explicit schema qualification works against a secondary MySQL database without USE', async () => {
     const otherSchema = 'prisma_ddl_other';
     await conn.execute(`CREATE DATABASE \`${otherSchema}\``);

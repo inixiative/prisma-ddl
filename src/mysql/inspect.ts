@@ -9,6 +9,7 @@ import {
 import type { NameLookup, SqlConnection } from '../types';
 import type { NormalizedMysqlExpressionIndex, NormalizedMysqlSpec } from './normalize';
 import { normalizeMysqlClause } from './render';
+import type { MysqlIndexKeyPart } from './types';
 
 export type MysqlCheckRow = {
   readonly tableName: string;
@@ -16,10 +17,6 @@ export type MysqlCheckRow = {
   readonly enforced: boolean;
   readonly clause: string;
 };
-
-export type MysqlIndexKeyPart =
-  | { readonly kind: 'expression'; readonly value: string }
-  | { readonly kind: 'column'; readonly value: string };
 
 export type MysqlIndexRow = {
   readonly tableName: string;
@@ -90,14 +87,24 @@ export const assertMysqlVersionSupports = (
   return { supportsChecks, supportsExpressionIndexes };
 };
 
+const comparableKeyPart = (part: MysqlIndexKeyPart): string =>
+  'column' in part
+    ? `column:${part.column.toLowerCase()}`
+    : `expression:${normalizeMysqlClause(part.expression)}`;
+
 const matchesMysqlIndexKeyParts = (
   row: MysqlIndexRow,
   idx: NormalizedMysqlExpressionIndex,
-): boolean => {
-  if (row.keyParts.length !== 1) return false;
-  const part = row.keyParts[0];
-  if (part?.kind !== 'expression') return false;
-  return normalizeMysqlClause(part.value) === normalizeMysqlClause(idx.expression);
+): boolean =>
+  JSON.stringify(row.keyParts.map(comparableKeyPart)) ===
+  JSON.stringify(idx.keyParts.map(comparableKeyPart));
+
+/** A key part; a prefix or descending one, which no declaration makes, keeps its suffix so it matches none. */
+const keyPartOf = (row: Record<string, unknown>, expression: string | null): MysqlIndexKeyPart => {
+  const direction = row.direction === 'D' ? ' DESC' : '';
+  if (expression !== null) return { expression: `${expression}${direction}` };
+  const prefix = row.prefixLength === null ? '' : `(${String(row.prefixLength)})`;
+  return { column: `${String(row.columnName ?? '')}${prefix}${direction}` };
 };
 
 /** What this namespace owns and `spec` does not declare on that table. */
@@ -223,6 +230,8 @@ export const fetchMysqlCatalog = async (
         NON_UNIQUE AS nonUnique,
         COLUMN_NAME AS columnName,
         EXPRESSION AS expression,
+        SUB_PART AS prefixLength,
+        COLLATION AS direction,
         INDEX_COMMENT AS comment
       FROM information_schema.STATISTICS
       WHERE TABLE_SCHEMA = ${schemaLiteral}
@@ -246,10 +255,7 @@ export const fetchMysqlCatalog = async (
         row.expression !== null && row.expression !== undefined && String(row.expression) !== ''
           ? String(row.expression)
           : null;
-      const keyPart: MysqlIndexKeyPart =
-        expr !== null
-          ? { kind: 'expression', value: expr }
-          : { kind: 'column', value: String(row.columnName ?? '') };
+      const keyPart = keyPartOf(row, expr);
 
       const existing = indexMap.entry(tableName, name);
       if (existing) {

@@ -78,6 +78,7 @@ export const POSTGRES_TABLE_KEYS: ReadonlySet<string> = new Set([
   'exclusionConstraints',
 ]);
 const POSTGRES_INDEX_KEYS = new Set(['expression', 'method', 'unique', 'where', 'operatorClass']);
+const OTHER_DIALECT_INDEX_KEYS = new Set(['keyParts']);
 const POSTGRES_INDEX_METHODS = new Set<PostgresIndexMethod>(['btree', 'gin', 'gist', 'hash']);
 const POSTGRES_EXCLUSION_KEYS = new Set(['method', 'elements', 'where']);
 const POSTGRES_EXCLUSION_METHODS = new Set<'gist' | 'spgist'>(['gist', 'spgist']);
@@ -93,6 +94,7 @@ const normalizePostgresExpressionIndex = (
     idx,
     POSTGRES_INDEX_KEYS,
     'postgresql',
+    OTHER_DIALECT_INDEX_KEYS,
   );
   const method = idx.method ?? 'btree';
   if (!POSTGRES_INDEX_METHODS.has(method)) {

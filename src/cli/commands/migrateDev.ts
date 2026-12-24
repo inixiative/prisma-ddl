@@ -1,6 +1,7 @@
 import { readFileSync, rmSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { isMissingDatabaseError, withConnection } from '../connect';
+import { databaseUrlOf } from '../databaseUrlOf';
 import type { DdlHandle } from '../loadDdlHandle';
 import {
   DDL_CHANGE_FILE,
@@ -11,21 +12,14 @@ import {
   writeMigrationWithDdl,
 } from '../migrations';
 import { type ParsedCommand, prismaFlags } from '../parseCommand';
-import { databaseUrlOf, type PrismaProject } from '../project';
+import type { PrismaProject } from '../project';
 import { say, verifyManagedDdl } from '../report';
-import { runPrisma, runPrismaForOutput } from '../runPrisma';
+import { runPrisma, runPrismaDiff } from '../runPrisma';
 
 const DIFF_EMPTY = 0;
 const DIFF_NOT_EMPTY = 2;
 
 const hasNoStatements = (sql: string): boolean => !sql.replace(/--.*$/gm, '').trim();
-
-const hasDdlToWrite = (handle: DdlHandle, project: PrismaProject): boolean => {
-  const { before, after } = handle.migrationSqlParts(
-    migratedDefinition(handle, project.migrationsDir),
-  );
-  return Boolean(before || after);
-};
 
 /** Migrations on disk the database has not recorded; `null` when the database does not exist yet. */
 const pendingMigrations = async (project: PrismaProject, handle: DdlHandle) => {
@@ -55,6 +49,10 @@ export const migrateDev = async (
 ): Promise<number> => {
   const createOnly = values['create-only'] === true;
   const projectFlags = prismaFlags(values, ['name', 'create-only']);
+  // why: read before Prisma creates the folder, so a refusal leaves no migration behind
+  const previous = migratedDefinition(handle, project.migrationsDir);
+  const { before, after } = handle.migrationSqlParts(previous);
+  const hasDdlToWrite = Boolean(before || after);
 
   if (!createOnly) {
     const pending = await pendingMigrations(project, handle);
@@ -63,9 +61,7 @@ export const migrateDev = async (
     const applied =
       !pending?.length || runPrisma(project, ['migrate', 'deploy', ...projectFlags]) === 0;
     if (pending !== null && applied) {
-      const diff = runPrismaForOutput(project, [
-        'migrate',
-        'diff',
+      const diff = runPrismaDiff(project, [
         '--from-config-datasource',
         '--to-schema',
         project.schemaPath,
@@ -73,7 +69,7 @@ export const migrateDev = async (
         ...prismaFlags(values, ['name', 'create-only', 'schema']),
       ]);
       if (diff.code !== DIFF_EMPTY && diff.code !== DIFF_NOT_EMPTY) return diff.code;
-      if (diff.code === DIFF_EMPTY && !hasDdlToWrite(handle, project)) {
+      if (diff.code === DIFF_EMPTY && !hasDdlToWrite) {
         say('already in sync: no schema or managed DDL change to migrate.');
         return verify(project, handle);
       }
@@ -93,21 +89,25 @@ export const migrateDev = async (
 
   const sqlPath = migrationSqlPath(project.migrationsDir, created);
   const prismaSql = readFileSync(sqlPath, 'utf8');
-  const previous = migratedDefinition(handle, project.migrationsDir, created);
-  const { before, after } = handle.migrationSqlParts(previous);
-  if (!createOnly && hasNoStatements(prismaSql) && !before && !after) {
+  if (!createOnly && hasNoStatements(prismaSql) && !hasDdlToWrite) {
     rmSync(join(project.migrationsDir, created), { recursive: true });
     say(`nothing to migrate; removed the empty ${created}.`);
     return verify(project, handle);
   }
 
-  writeMigrationWithDdl(
-    handle,
-    sqlPath,
-    previous,
-    prismaSql,
-    join(project.migrationsDir, created, DDL_CHANGE_FILE),
-  );
+  try {
+    writeMigrationWithDdl(
+      handle,
+      sqlPath,
+      previous,
+      prismaSql,
+      join(project.migrationsDir, created, DDL_CHANGE_FILE),
+    );
+  } catch (error) {
+    // why: left behind, Prisma's SQL without the managed DDL would be applied by the next run
+    rmSync(join(project.migrationsDir, created), { recursive: true });
+    throw error;
+  }
   say(
     `wrote ${relative(project.cwd, sqlPath)} with the managed DDL. Read it, then run \`prisma-ddl migrate dev\` to apply it.`,
   );

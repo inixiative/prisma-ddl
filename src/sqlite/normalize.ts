@@ -42,7 +42,7 @@ export const SQLITE_TABLE_KEYS: ReadonlySet<string> = new Set(['expressionIndexe
 const SQLITE_INDEX_KEYS = new Set(['expression', 'unique', 'where']);
 const OTHER_DIALECT_TOP_KEYS = new Set(['schema', 'extensions']);
 const OTHER_DIALECT_TABLE_KEYS = new Set(['checkConstraints', 'exclusionConstraints']);
-const OTHER_DIALECT_INDEX_KEYS = new Set(['method', 'operatorClass']);
+const OTHER_DIALECT_INDEX_KEYS = new Set(['method', 'operatorClass', 'keyParts']);
 
 export const normalizeSqliteInput = (input: SqliteDdlDefinition): NormalizedSqliteSpec => {
   assertNoUnknownKeys('defineDdl', input, SQLITE_TOP_KEYS, 'sqlite', OTHER_DIALECT_TOP_KEYS);

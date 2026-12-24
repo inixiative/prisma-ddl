@@ -1,8 +1,9 @@
 import { quoteDouble } from '../../naming';
 import { isMissingDatabaseError, withConnection } from '../connect';
+import { databaseUrlOf } from '../databaseUrlOf';
 import { type DdlHandle, isPostgresHandle } from '../loadDdlHandle';
 import { type ParsedCommand, prismaFlags } from '../parseCommand';
-import { databaseUrlOf, type PrismaProject } from '../project';
+import type { PrismaProject } from '../project';
 import { reportSync, verifyManagedDdl } from '../report';
 import { runPrisma } from '../runPrisma';
 

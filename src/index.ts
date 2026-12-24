@@ -10,6 +10,7 @@ export {
   type MysqlDdlDefinition,
   type MysqlDdlHandle,
   type MysqlExpressionIndex,
+  type MysqlIndexKeyPart,
   type MysqlTableDdl,
 } from './mysql';
 export {

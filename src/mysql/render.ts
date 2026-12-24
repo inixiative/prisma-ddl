@@ -2,6 +2,7 @@ import { quoteBacktick, quoteMysqlLiteral } from '../naming';
 import type { NormalizedCheck } from '../reconcile';
 import { skipDelimited, unquoteIdentifier } from '../sqlLex';
 import type { NormalizedMysqlExpressionIndex } from './normalize';
+import type { MysqlIndexKeyPart } from './types';
 
 const qualifyMysql = (schema: string | undefined, name: string): string =>
   schema ? `${quoteBacktick(schema)}.${quoteBacktick(name)}` : quoteBacktick(name);
@@ -12,12 +13,17 @@ export const renderMysqlCheckAddSql = (check: NormalizedCheck, schema?: string):
 export const renderMysqlCheckDropSql = (table: string, name: string, schema?: string): string =>
   `ALTER TABLE ${qualifyMysql(schema, table)} DROP CHECK ${quoteBacktick(name)};`;
 
+export const renderMysqlKeyParts = (keyParts: readonly MysqlIndexKeyPart[]): string =>
+  keyParts
+    .map((part) => ('column' in part ? quoteBacktick(part.column) : `(${part.expression})`))
+    .join(', ');
+
 export const renderMysqlExpressionIndexCreateSql = (
   idx: NormalizedMysqlExpressionIndex,
   schema?: string,
 ): string => {
   const uniquePart = idx.unique ? 'UNIQUE ' : '';
-  return `CREATE ${uniquePart}INDEX ${quoteBacktick(idx.objectName)} ON ${qualifyMysql(schema, idx.table)} ((${idx.expression})) COMMENT ${quoteMysqlLiteral(idx.marker)};`;
+  return `CREATE ${uniquePart}INDEX ${quoteBacktick(idx.objectName)} ON ${qualifyMysql(schema, idx.table)} (${renderMysqlKeyParts(idx.keyParts)}) COMMENT ${quoteMysqlLiteral(idx.marker)};`;
 };
 
 export const renderMysqlIndexDropSql = (table: string, name: string, schema?: string): string =>

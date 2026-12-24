@@ -53,7 +53,7 @@ Each command is Prisma's, by the same name and flags, with the managed DDL aroun
 
 Values / classes: `DdlError`.
 
-Types: `PrismaDdlEngineGlobals`, `DdlErrorCode`, `DdlMigrationChange`, `DdlMigrationChangeObject`, `DdlMigrationChangePath`, `DdlDialect`, `DdlObjectKind`, `DdlDiagnosticCode`, `DdlDiagnostic`, `VerifyResult`, `SyncOptions`, `SyncResult`, `MigrationSqlParts`, `SqlConnection`, `PostgresDdlDefinition`, `PostgresTableDdl`, `PostgresExpressionIndex`, `PostgresExclusionConstraint`, `PostgresIndexMethod`, `PostgresSyncOptions`, `PostgresComposeMigrationOptions`, `PostgresDdlHandle`, `PrebuildConcurrentResult`, `MysqlDdlDefinition`, `MysqlTableDdl`, `MysqlExpressionIndex`, `MysqlDdlHandle`, `SqliteDdlDefinition`, `SqliteTableDdl`, `SqliteExpressionIndex`, `SqliteDdlHandle`.
+Types: `PrismaDdlEngineGlobals`, `DdlErrorCode`, `DdlMigrationChange`, `DdlMigrationChangeObject`, `DdlMigrationChangePath`, `DdlDialect`, `DdlObjectKind`, `DdlDiagnosticCode`, `DdlDiagnostic`, `VerifyResult`, `SyncOptions`, `SyncResult`, `MigrationSqlParts`, `SqlConnection`, `PostgresDdlDefinition`, `PostgresTableDdl`, `PostgresExpressionIndex`, `PostgresExclusionConstraint`, `PostgresIndexMethod`, `PostgresSyncOptions`, `PostgresComposeMigrationOptions`, `PostgresDdlHandle`, `PrebuildConcurrentResult`, `MysqlDdlDefinition`, `MysqlTableDdl`, `MysqlExpressionIndex`, `MysqlIndexKeyPart`, `MysqlDdlHandle`, `SqliteDdlDefinition`, `SqliteTableDdl`, `SqliteExpressionIndex`, `SqliteDdlHandle`.
 
 ## Internal verbs
 
@@ -62,7 +62,7 @@ Types: `PrismaDdlEngineGlobals`, `DdlErrorCode`, `DdlMigrationChange`, `DdlMigra
 | validate names, quote, hash & parse markers | `src/naming.ts` | `MANAGED_NAME_SEPARATOR`, `assertNamespace`, `assertIdentifier`, `assertSimpleSqlName`, `assertOperatorClass`, `assertSqlExpression`, `assertNoUnknownKeys`, `quoteDouble`, `quoteBacktick`, `quoteSqlLiteral`, `quoteMysqlLiteral`, `dollarQuoteTag`, `managedPrefix`, `managedObjectName`, `assertUniqueObjectNames`, `specDigest`, `formatMarker`, `parseMarker` |
 | register the `prismaDdl` engine settings | `src/engineGlobals.ts` | `registerEngineGlobals` from `@inixiative/globals` |
 | lex & normalize SQL statements | `src/sqlLex.ts` | `skipDelimited`, `skipSqlLiteralOrComment`, `unquoteIdentifier`, `splitSqlStatements`, `normalizeSqlOutsideQuotes` |
-| analyze, rewrite & splice Prisma migration SQL | `src/prismaMigrations.ts` | `analyzePrismaMigrationSql`, `extractTableChanges`, `extractRebuiltSqliteTables`, `prepareConcurrentMigrationSql`, `toConcurrentIndexSql`, `toProbeIndexSql`, `spliceDdlIntoSql` |
+| analyze, rewrite & splice Prisma migration SQL | `src/prismaMigrations.ts` | `analyzePrismaMigrationSql`, `extractTableChanges`, `extractDroppedMysqlIndexes`, `extractRebuiltSqliteTables`, `prepareConcurrentMigrationSql`, `toConcurrentIndexSql`, `toProbeIndexSql`, `spliceDdlIntoSql` |
 | record & replay migration changes | `src/migrationChanges.ts` | `migrationChangeSince`, `replayMigrationChanges`, `makeMigrationChangeMethods` (each dialect passes its `define`, `fields`, `objectNameOf`, `claimsOf`, `dropFamilyOf`, `tableKeyOf`, `tableChangesOf`, `recreatesAfterPrismaDrops` and `usesColumn`) |
 | match a dropped column | `src/declarationUsesColumn.ts` | `declarationUsesColumn`: whether a declaration's SQL names a column, erring toward yes |
 | copy the definition | `src/definitionCopy.ts` | `copyPlainDefinition`: the handle's own plain copy; refuses class instances |

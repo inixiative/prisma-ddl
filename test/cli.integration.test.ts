@@ -1,7 +1,16 @@
 import { Database } from 'bun:sqlite';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
+import { rootCertificates } from 'node:tls';
 import { createDB } from 'mysql-memory-server';
 import mysql from 'mysql2/promise';
 import { Pool } from 'pg';
@@ -9,7 +18,7 @@ import { Pool } from 'pg';
 // The built command, run as a project runs it: the project's own Prisma, configs on disk, a real database.
 const CLI = join(import.meta.dir, '../dist/cli.js');
 const SRC = join(import.meta.dir, '../src');
-const PROJECTS = join(import.meta.dir, '.cli-projects');
+const PROJECTS = join(import.meta.dir, '.cli-projects', String(process.pid));
 
 const ADMIN_URL =
   process.env.TEST_POSTGRES_URL ??
@@ -33,9 +42,26 @@ export default {
 };
 `;
 
+const PRISMA_6 = join(import.meta.dir, '../node_modules/prisma-6');
+
+const PRISMA_6_CONFIG = `
+export default {
+  schema: './prisma/schema.prisma',
+  engine: 'classic',
+  datasource: {
+    url: process.env.TEST_DB_URL,
+    ...(process.env.TEST_SHADOW_URL ? { shadowDatabaseUrl: process.env.TEST_SHADOW_URL } : {}),
+  },
+};
+`;
+
 type Run = { code: number; out: string; err: string };
 
-const makeProject = (name: string, files: { schema: string; ddl: string }) => {
+const makeProject = (
+  name: string,
+  files: { schema: string; ddl: string },
+  migrationsDir = 'migrations',
+) => {
   const directory = join(PROJECTS, `${name}_${Date.now().toString(36)}`);
   mkdirSync(directory, { recursive: true });
   writeFileSync(join(directory, 'prisma.config.ts'), PRISMA_CONFIG);
@@ -44,6 +70,9 @@ const makeProject = (name: string, files: { schema: string; ddl: string }) => {
   const env = (databaseUrl: string, shadowUrl?: string) => ({
     ...process.env,
     TEST_DB_URL: databaseUrl,
+    TEST_SCHEMA_URL: databaseUrl.startsWith('file:')
+      ? 'file:./unused.db'
+      : 'mysql://nobody@127.0.0.1:1/none',
     ...(shadowUrl ? { TEST_SHADOW_URL: shadowUrl } : {}),
     PRISMA_USER_CONSENT_FOR_DANGEROUS_AI_ACTION: 'disposable prisma-ddl test database',
   });
@@ -52,8 +81,8 @@ const makeProject = (name: string, files: { schema: string; ddl: string }) => {
     file: (path: string) => readFileSync(join(directory, path), 'utf8'),
     write: (path: string, content: string) => writeFileSync(join(directory, path), content),
     migrations: () =>
-      existsSync(join(directory, 'migrations'))
-        ? readdirSync(join(directory, 'migrations'), { withFileTypes: true })
+      existsSync(join(directory, migrationsDir))
+        ? readdirSync(join(directory, migrationsDir), { withFileTypes: true })
             .filter((entry) => entry.isDirectory())
             .map((entry) => entry.name)
             .sort()
@@ -117,6 +146,45 @@ export default defineDdl({
   },
 });
 `;
+
+const ANSWER_SCHEMA = (fields = '', datasource = '') => `
+datasource db {
+  provider = "mysql"
+  ${datasource}
+}
+
+model Answer {
+  id      Int     @id @default(autoincrement())
+  brandId String  @db.VarChar(36)
+  fieldId String? @db.VarChar(36)
+  items   Json?
+  ${fields}
+}
+`;
+
+const ANSWER_DDL = `
+import { defineDdl } from '${SRC}/mysql/index';
+
+export default defineDdl({
+  namespace: 'cli',
+  tables: {
+    Answer: {
+      expressionIndexes: {
+        brandLower: { expression: 'LOWER(\`brandId\`)' },
+        byItem: {
+          keyParts: [
+            { column: 'brandId' },
+            { column: 'fieldId' },
+            { expression: 'CAST(\`items\` AS CHAR(255) ARRAY)' },
+          ],
+        },
+      },
+    },
+  },
+});
+`;
+
+const COMPARE_DATABASE = ['migrate', 'diff', '--from-config-datasource'];
 
 afterAll(() => rmSync(PROJECTS, { recursive: true, force: true }));
 
@@ -366,21 +434,33 @@ describe('prisma-ddl command: PostgreSQL', () => {
   }, 60_000);
 });
 
-describe('prisma-ddl command: SQLite and MySQL', () => {
-  let mysqlServer: Awaited<ReturnType<typeof createDB>>;
+let mysqlServer: Awaited<ReturnType<typeof createDB>>;
 
-  beforeAll(async () => {
-    mysqlServer = await createDB({
-      version: '8.4.11',
-      downloadBinaryOnce: true,
-      logLevel: 'ERROR',
-    });
-  }, 300_000);
-
-  afterAll(async () => {
-    await mysqlServer?.stop();
+beforeAll(async () => {
+  mysqlServer = await createDB({
+    version: '8.4.11',
+    downloadBinaryOnce: true,
+    logLevel: 'ERROR',
   });
+}, 300_000);
 
+afterAll(async () => {
+  await mysqlServer?.stop();
+});
+
+/** A new database on the shared MySQL server, as its URL. */
+const createDatabase = async (name: string) => {
+  const admin = await mysql.createConnection({
+    host: '127.0.0.1',
+    port: mysqlServer.port,
+    user: mysqlServer.username,
+  });
+  await admin.query(`CREATE DATABASE ${name}`);
+  await admin.end();
+  return `mysql://${mysqlServer.username}@127.0.0.1:${mysqlServer.port}/${name}`;
+};
+
+describe('prisma-ddl command: SQLite and MySQL', () => {
   test('SQLite: db push syncs and verifies an expression index, under Bun', () => {
     const project = makeProject('sqlite', {
       schema: `datasource db {\n  provider = "sqlite"\n}\n\nmodel User {\n  id    Int    @id @default(autoincrement())\n  email String\n}\n`,
@@ -432,5 +512,216 @@ describe('prisma-ddl command: SQLite and MySQL', () => {
     );
     await connection.end();
     expect(rows.map((row) => row.name)).toEqual(['ixddl_cli_Wallet$nonnegativeBalance']);
+  }, 120_000);
+
+  test('MySQL: connects with the TLS options in Prisma’s URL', async () => {
+    const admin = await mysql.createConnection({
+      host: '127.0.0.1',
+      port: mysqlServer.port,
+      user: mysqlServer.username,
+    });
+    await admin.query("CREATE USER 'tls'@'%' IDENTIFIED BY 'secret' REQUIRE SSL");
+    await admin.query("GRANT ALL ON *.* TO 'tls'@'%'");
+    await admin.query('CREATE DATABASE cli_tls');
+    await admin.end();
+    const url = `mysql://tls:secret@127.0.0.1:${mysqlServer.port}/cli_tls`;
+    const project = makeProject('mysqlTls', { schema: ANSWER_SCHEMA(), ddl: ANSWER_DDL });
+
+    const push = project.run(['db', 'push'], `${url}?sslaccept=accept_invalid_certs`);
+    expect(push.err).toContain('managed DDL verified.');
+    expect(push.err).not.toContain('invalid configuration option');
+    expect(push.code).toBe(0);
+
+    const strict = project.run(['migrate', 'status'], `${url}?sslaccept=strict`);
+    expect(strict.err).toContain('self-signed certificate');
+    expect(strict.code).toBe(1);
+  }, 120_000);
+
+  test('MySQL: a multi-part index goes through db push and the database comparison', async () => {
+    const url = await createDatabase('cli_parts');
+    const project = makeProject('mysqlParts', { schema: ANSWER_SCHEMA(), ddl: ANSWER_DDL });
+    expect(project.run(['db', 'push'], url).err).toContain('created ixddl_cli_Answer$byItem');
+    expect(project.run(['db', 'push'], url).err).toContain('managed DDL already in sync');
+    const compared = project.run(
+      [...COMPARE_DATABASE, '--to-schema', 'schema.prisma', '--exit-code'],
+      url,
+    );
+    expect(compared.out).toContain('No difference detected');
+    expect(compared.code).toBe(0);
+  }, 120_000);
+});
+
+describe('prisma-ddl command: Prisma versions', () => {
+  test.each([
+    '5.22.0',
+    '6.18.0',
+    '8.0.1',
+  ])('refuses Prisma %s before it reads the config', (version) => {
+    const project = makeProject('refused', { schema: '', ddl: '' });
+    mkdirSync(join(project.directory, 'node_modules/prisma'), { recursive: true });
+    project.write(
+      'node_modules/prisma/package.json',
+      JSON.stringify({ name: 'prisma', version, bin: 'cli.js' }),
+    );
+    const refused = project.run(['migrate', 'status'], 'file:./unused.db');
+    expect(refused.err).toContain(`prisma-ddl runs Prisma 6.19+, 7.0+, and found ${version}.`);
+    expect(refused.code).toBe(1);
+  });
+});
+
+describe('prisma-ddl command: Prisma 6', () => {
+  const makePrisma6Project = (name: string, files: { schema: string; ddl: string }) => {
+    const project = makeProject(name, files, 'prisma/migrations');
+    rmSync(join(project.directory, 'schema.prisma'));
+    mkdirSync(join(project.directory, 'prisma'));
+    mkdirSync(join(project.directory, 'node_modules'));
+    symlinkSync(PRISMA_6, join(project.directory, 'node_modules/prisma'));
+    project.write('prisma/schema.prisma', files.schema);
+    project.write('prisma.config.ts', PRISMA_6_CONFIG);
+    return project;
+  };
+
+  // The schema's own url leads nowhere, so a command that reads it instead of the config's fails.
+  const schemaWith = (fields = '') => ANSWER_SCHEMA(fields, 'url = env("TEST_SCHEMA_URL")');
+
+  test('db push --skip-generate, status, and the database comparison in Prisma 7’s flags', async () => {
+    const url = await createDatabase('six_push');
+    const project = makePrisma6Project('sixPush', { schema: schemaWith(), ddl: ANSWER_DDL });
+    const push = project.run(['db', 'push', '--skip-generate'], url);
+    expect(push.err).toContain('created ixddl_cli_Answer$byItem');
+    expect(push.err).toContain('managed DDL verified.');
+    expect(push.code).toBe(0);
+
+    const compare = [...COMPARE_DATABASE, '--to-schema', 'prisma/schema.prisma', '--exit-code'];
+    expect(project.run(compare, url).code).toBe(0);
+    const connection = await mysql.createConnection({ uri: url });
+    await connection.query('DROP INDEX `ixddl_cli_Answer$byItem` ON `Answer`');
+    await connection.end();
+    const differing = project.run(compare, url);
+    expect(differing.out).toContain('[!] missing ixddl_cli_Answer$byItem');
+    expect(differing.code).toBe(2);
+  }, 120_000);
+
+  test('baselines, diffs from the migrations with the config’s shadow database, and deploys', async () => {
+    const url = await createDatabase('six_deploy');
+    const shadow = await createDatabase('six_shadow');
+    const project = makePrisma6Project('sixDeploy', { schema: schemaWith(), ddl: ANSWER_DDL });
+    const diffInto = (from: string[], folder: string) =>
+      project.run(
+        [
+          'migrate',
+          'diff',
+          ...from,
+          '--to-schema',
+          'prisma/schema.prisma',
+          '--script',
+          '-o',
+          `prisma/migrations/${folder}/migration.sql`,
+        ],
+        url,
+        shadow,
+      );
+
+    expect(diffInto(['--from-empty'], '0_init').code).toBe(0);
+    const init = project.file('prisma/migrations/0_init/migration.sql');
+    expect(init).toContain('CREATE TABLE `Answer`');
+    expect(init).toContain('(`brandId`, `fieldId`, (CAST(`items` AS CHAR(255) ARRAY)))');
+    project.write('prisma/migrations/migration_lock.toml', 'provider = "mysql"\n');
+    const deploy = project.run(['migrate', 'deploy'], url);
+    expect(deploy.err).toContain('managed DDL verified.');
+    expect(deploy.code).toBe(0);
+
+    project.write('prisma/schema.prisma', schemaWith('note String?'));
+    expect(diffInto(['--from-migrations', 'prisma/migrations'], '1_note').code).toBe(0);
+    const note = project.file('prisma/migrations/1_note/migration.sql');
+    expect(note).toContain('ADD COLUMN `note`');
+    expect(note).not.toContain('CREATE INDEX');
+    expect(project.run(['migrate', 'deploy'], url).code).toBe(0);
+    expect(project.run(['migrate', 'status'], url).err).toContain('managed DDL verified.');
+  }, 180_000);
+
+  test('migrate dev writes the DDL into the migration, and the next run applies it', async () => {
+    const url = await createDatabase('six_dev');
+    const shadow = await createDatabase('six_dev_shadow');
+    const project = makePrisma6Project('sixDev', { schema: schemaWith(), ddl: ANSWER_DDL });
+    const first = await project.runInTerminal(['migrate', 'dev', '--name', 'init'], url, shadow);
+    expect(first.out).toContain('Read it, then run `prisma-ddl migrate dev` to apply it.');
+    expect(first.code).toBe(0);
+    const [init] = project.migrations();
+    expect(project.file(`prisma/migrations/${init}/migration.sql`)).toContain(
+      'ixddl_cli_Answer$byItem',
+    );
+    const applied = await project.runInTerminal(['migrate', 'dev'], url, shadow);
+    expect(applied.out).toContain('already in sync');
+    expect(applied.code).toBe(0);
+    expect(project.migrations()).toHaveLength(1);
+
+    project.write(
+      'prisma-ddl.config.ts',
+      ANSWER_DDL.replace("namespace: 'cli'", "namespace: 'renamed'"),
+    );
+    const renamed = await project.runInTerminal(
+      ['migrate', 'dev', '--create-only', '--name', 'renamed'],
+      url,
+      shadow,
+    );
+    expect(renamed.out).toContain("does not match current namespace 'renamed'");
+    expect(renamed.code).toBe(1);
+    expect(project.migrations()).toEqual([init]);
+    project.write('prisma-ddl.config.ts', ANSWER_DDL);
+
+    const byHand = '99990101000000_by_hand';
+    mkdirSync(join(project.directory, 'prisma/migrations', byHand));
+    project.write(
+      `prisma/migrations/${byHand}/migration.sql`,
+      'CREATE INDEX `lowerField` ON `Answer` ((LOWER(`fieldId`)));',
+    );
+    const refused = await project.runInTerminal(['migrate', 'dev', '--name', 'next'], url, shadow);
+    expect(refused.out).toContain("Prisma drops 'ixddl_cli_Answer$byItem'");
+    expect(refused.code).toBe(1);
+    expect(project.migrations()).toEqual([init, byHand]);
+  }, 180_000);
+
+  test('MySQL: a relative certificate path is read from the schema’s folder, as Prisma 6 reads it', async () => {
+    const url = `${await createDatabase('six_certificate')}?sslaccept=accept_invalid_certs&sslcert=./ca.pem`;
+    const project = makePrisma6Project('sixCertificate', { schema: schemaWith(), ddl: ANSWER_DDL });
+    project.write('prisma/ca.pem', rootCertificates[0] as string);
+    expect(project.run(['db', 'push', '--skip-generate'], url).err).toContain(
+      'managed DDL verified.',
+    );
+    const compared = project.run(
+      [...COMPARE_DATABASE, '--to-schema', 'prisma/schema.prisma', '--exit-code'],
+      url,
+    );
+    expect(compared.out).toContain('No difference detected');
+    expect(compared.code).toBe(0);
+  }, 120_000);
+
+  test('SQLite: a relative path is read from the schema’s folder, as Prisma 6 reads it', async () => {
+    const project = makePrisma6Project('sixSqlite', {
+      schema: `datasource db {\n  provider = "sqlite"\n  url      = env("TEST_SCHEMA_URL")\n}\n\nmodel User {\n  id    Int    @id @default(autoincrement())\n  email String\n}\n`,
+      ddl: `import { defineDdl } from '${SRC}/sqlite/index';\nexport default defineDdl({ namespace: 'cli', tables: { User: { expressionIndexes: { emailLower: { expression: 'lower("email")' } } } } });\n`,
+    });
+    const push = project.run(['db', 'push', '--skip-generate'], 'file:./dev.db', undefined, 'bun');
+    expect(push.err).toContain('managed DDL verified.');
+    expect(push.code).toBe(0);
+    expect(existsSync(join(project.directory, 'prisma/dev.db'))).toBe(true);
+    expect(existsSync(join(project.directory, 'dev.db'))).toBe(false);
+
+    const compared = project.run(
+      [...COMPARE_DATABASE, '--to-schema', 'prisma/schema.prisma', '--exit-code'],
+      'file:./dev.db',
+      undefined,
+      'bun',
+    );
+    expect(compared.out).toContain('No difference detected');
+    expect(compared.code).toBe(0);
+
+    const created = await project.runInTerminal(
+      ['migrate', 'dev', '--create-only', '--name', 'init'],
+      'file:./new.db',
+    );
+    expect(created.out).toContain('with the managed DDL');
+    expect(created.code).toBe(0);
   }, 120_000);
 });

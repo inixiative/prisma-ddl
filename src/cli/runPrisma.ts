@@ -33,12 +33,13 @@ export const runPrisma = (project: PrismaProject, args: readonly string[]): numb
     }),
   );
 
-/** Run it with its standard output captured (a `--script`), its prompts and errors still shown. */
-export const runPrismaForOutput = (
+/** Run `prisma migrate diff` with its output captured, its prompts and errors still shown. */
+export const runPrismaDiff = (
   project: PrismaProject,
   args: readonly string[],
 ): { readonly code: number; readonly stdout: string } => {
-  const result = spawnSync(runtime(), [project.prismaEntry, ...args], {
+  const diffArgs = project.prismaVersion.diffArgsOf(project, args);
+  const result = spawnSync(runtime(), [project.prismaEntry, 'migrate', 'diff', ...diffArgs], {
     cwd: project.cwd,
     stdio: ['inherit', 'pipe', 'inherit'],
     encoding: 'utf8',

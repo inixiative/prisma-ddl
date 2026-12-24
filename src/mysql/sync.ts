@@ -20,6 +20,7 @@ import {
   renderMysqlCheckDropSql,
   renderMysqlExpressionIndexCreateSql,
   renderMysqlIndexDropSql,
+  renderMysqlKeyParts,
 } from './render';
 
 const MYSQL_ER_FUNCTIONAL_INDEX_ON_FIELD = 3762;
@@ -41,7 +42,7 @@ const installMysqlExpressionIndex = async (
     ) {
       throw new DdlError(
         'plainColumnIndex',
-        `Expression index '${idx.table}.${idx.key}' (${idx.expression}) targets a plain column in MySQL. Declare plain-column indexes in schema.prisma.`,
+        `Expression index '${idx.table}.${idx.key}' (${renderMysqlKeyParts(idx.keyParts)}) targets a plain column in MySQL. Declare plain-column indexes in schema.prisma.`,
       );
     }
     throw error;
@@ -57,7 +58,7 @@ const installMysqlExpressionIndex = async (
     await connection.execute(renderMysqlIndexDropSql(idx.table, idx.objectName, schema));
     throw new DdlError(
       'plainColumnIndex',
-      `Expression index '${idx.table}.${idx.key}' (${idx.expression}) folded to a plain-column index in MySQL (STATISTICS.EXPRESSION IS NULL). Declare plain-column indexes in schema.prisma.`,
+      `Expression index '${idx.table}.${idx.key}' (${renderMysqlKeyParts(idx.keyParts)}) folded to a plain-column index in MySQL (STATISTICS.EXPRESSION IS NULL). Declare plain-column indexes in schema.prisma.`,
     );
   }
 };

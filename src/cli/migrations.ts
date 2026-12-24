@@ -1,5 +1,5 @@
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { DdlMigrationChange } from '../migrationChanges';
 import { quoteBacktick, quoteDouble, quoteSqlLiteral } from '../naming';
 import type { DdlDialect, SqlConnection } from '../types';
@@ -21,23 +21,20 @@ export const migrationSqlPath = (migrationsDir: string, name: string): string =>
 
 /**
  * The managed DDL the migrations produce together, replayed from each folder's `ddl.change.json`.
- * `except` leaves out the folder being written. A folder without one (made before prisma-ddl) adds
- * nothing.
+ * A folder without one (made before prisma-ddl) adds nothing.
  */
-export const migratedDefinition = (
-  handle: DdlHandle,
-  migrationsDir: string,
-  except?: string,
-): unknown =>
+export const migratedDefinition = (handle: DdlHandle, migrationsDir: string): unknown =>
   handle.replayMigrationChanges(
     migrationNames(migrationsDir)
-      .filter((name) => name !== except)
       .map((name) => join(migrationsDir, name, DDL_CHANGE_FILE))
       .filter((path) => existsSync(path))
       .map((path) => JSON.parse(readFileSync(path, 'utf8')) as DdlMigrationChange),
   );
 
-/** Write a migration's SQL with the managed DDL spliced in, and save the change beside it. */
+/**
+ * Write a migration's SQL with the managed DDL spliced in, and save the change beside it. Both are
+ * composed first, so a refusal writes nothing.
+ */
 export const writeMigrationWithDdl = (
   handle: DdlHandle,
   sqlPath: string,
@@ -45,12 +42,11 @@ export const writeMigrationWithDdl = (
   prismaSql: string,
   changePath: string | null,
 ): void => {
-  writeFileSync(sqlPath, handle.composeMigrationSql(previous, prismaSql));
-  if (changePath)
-    writeFileSync(
-      changePath,
-      `${JSON.stringify(handle.migrationChangeSince(previous, prismaSql), null, 2)}\n`,
-    );
+  const sql = handle.composeMigrationSql(previous, prismaSql);
+  const change = changePath && handle.migrationChangeSince(previous, prismaSql);
+  mkdirSync(dirname(sqlPath), { recursive: true });
+  writeFileSync(sqlPath, sql);
+  if (changePath) writeFileSync(changePath, `${JSON.stringify(change, null, 2)}\n`);
 };
 
 const prismaMigrationsTable = (dialect: DdlDialect, databaseUrl: string) => {
