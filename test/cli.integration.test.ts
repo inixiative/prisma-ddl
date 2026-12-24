@@ -57,7 +57,11 @@ export default {
 
 type Run = { code: number; out: string; err: string };
 
-const makeProject = (name: string, files: { schema: string; ddl: string }) => {
+const makeProject = (
+  name: string,
+  files: { schema: string; ddl: string },
+  migrationsDir = 'migrations',
+) => {
   const directory = join(PROJECTS, `${name}_${Date.now().toString(36)}`);
   mkdirSync(directory, { recursive: true });
   writeFileSync(join(directory, 'prisma.config.ts'), PRISMA_CONFIG);
@@ -77,8 +81,8 @@ const makeProject = (name: string, files: { schema: string; ddl: string }) => {
     file: (path: string) => readFileSync(join(directory, path), 'utf8'),
     write: (path: string, content: string) => writeFileSync(join(directory, path), content),
     migrations: () =>
-      existsSync(join(directory, 'migrations'))
-        ? readdirSync(join(directory, 'migrations'), { withFileTypes: true })
+      existsSync(join(directory, migrationsDir))
+        ? readdirSync(join(directory, migrationsDir), { withFileTypes: true })
             .filter((entry) => entry.isDirectory())
             .map((entry) => entry.name)
             .sort()
@@ -233,6 +237,17 @@ describe('prisma-ddl command: PostgreSQL', () => {
     expect(again.err).toContain('managed DDL already in sync');
     expect(again.code).toBe(0);
   }, 120_000);
+
+  test('refuses a flag the project’s Prisma does not have, before it touches the database', () => {
+    const url = dbUrlFor('ddl_cli_missing_flag');
+    const project = makeProject('flag', {
+      schema: POSTGRES_SCHEMA(),
+      ddl: POSTGRES_DDL(`adult: '"age" >= 18'`),
+    });
+    const refused = project.run(['db', 'push', '--skip-generate'], url);
+    expect(refused.err).toContain('This project’s Prisma has no --skip-generate');
+    expect(refused.code).toBe(1);
+  });
 
   test('baseline with migrate diff, deploy, then a new index built concurrently on deploy', async () => {
     const project = makeProject('deploy', {
@@ -567,21 +582,14 @@ describe('prisma-ddl command: Prisma versions', () => {
 
 describe('prisma-ddl command: Prisma 6', () => {
   const makePrisma6Project = (name: string, files: { schema: string; ddl: string }) => {
-    const project = makeProject(name, files);
+    const project = makeProject(name, files, 'prisma/migrations');
     rmSync(join(project.directory, 'schema.prisma'));
     mkdirSync(join(project.directory, 'prisma'));
     mkdirSync(join(project.directory, 'node_modules'));
     symlinkSync(PRISMA_6, join(project.directory, 'node_modules/prisma'));
     project.write('prisma/schema.prisma', files.schema);
     project.write('prisma.config.ts', PRISMA_6_CONFIG);
-    return {
-      ...project,
-      migrations: () =>
-        readdirSync(join(project.directory, 'prisma/migrations'), { withFileTypes: true })
-          .filter((entry) => entry.isDirectory())
-          .map((entry) => entry.name)
-          .sort(),
-    };
+    return project;
   };
 
   // The schema's own url leads nowhere, so a command that reads it instead of the config's fails.

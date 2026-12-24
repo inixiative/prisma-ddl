@@ -14,7 +14,7 @@ import {
 import { type ParsedCommand, prismaFlags } from '../parseCommand';
 import type { PrismaProject } from '../project';
 import { say, verifyManagedDdl } from '../report';
-import { runPrisma, runPrismaForOutput } from '../runPrisma';
+import { runPrisma, runPrismaDiff } from '../runPrisma';
 
 const DIFF_EMPTY = 0;
 const DIFF_NOT_EMPTY = 2;
@@ -61,9 +61,7 @@ export const migrateDev = async (
     const applied =
       !pending?.length || runPrisma(project, ['migrate', 'deploy', ...projectFlags]) === 0;
     if (pending !== null && applied) {
-      const diff = runPrismaForOutput(project, [
-        'migrate',
-        'diff',
+      const diff = runPrismaDiff(project, [
         '--from-config-datasource',
         '--to-schema',
         project.schemaPath,

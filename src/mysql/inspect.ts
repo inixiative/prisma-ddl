@@ -102,10 +102,11 @@ const matchesMysqlIndexKeyParts = (
     return declared !== undefined && comparableKeyPart(part) === comparableKeyPart(declared);
   });
 
-/** A column's key part; a prefix or descending one, which no declaration makes, keeps its suffix so it matches none. */
-const columnKeyPartOf = (row: Record<string, unknown>): MysqlIndexKeyPart => {
-  const prefix = row.prefixLength === null ? '' : `(${String(row.prefixLength)})`;
+/** A key part; a prefix or descending one, which no declaration makes, keeps its suffix so it matches none. */
+const keyPartOf = (row: Record<string, unknown>, expression: string | null): MysqlIndexKeyPart => {
   const direction = row.direction === 'D' ? ' DESC' : '';
+  if (expression !== null) return { expression: `${expression}${direction}` };
+  const prefix = row.prefixLength === null ? '' : `(${String(row.prefixLength)})`;
   return { column: `${String(row.columnName ?? '')}${prefix}${direction}` };
 };
 
@@ -257,8 +258,7 @@ export const fetchMysqlCatalog = async (
         row.expression !== null && row.expression !== undefined && String(row.expression) !== ''
           ? String(row.expression)
           : null;
-      const keyPart: MysqlIndexKeyPart =
-        expr !== null ? { expression: expr } : columnKeyPartOf(row);
+      const keyPart = keyPartOf(row, expr);
 
       const existing = indexMap.entry(tableName, name);
       if (existing) {

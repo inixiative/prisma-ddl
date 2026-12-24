@@ -26,27 +26,24 @@ const runtime = (): string =>
 /** Run the project's Prisma CLI with the terminal, as `prisma <args>` would. */
 export const runPrisma = (project: PrismaProject, args: readonly string[]): number =>
   exitCodeOf(
-    spawnSync(runtime(), [project.prismaEntry, ...project.prismaVersion.argsOf(project, args)], {
+    spawnSync(runtime(), [project.prismaEntry, ...args], {
       cwd: project.cwd,
       stdio: 'inherit',
       encoding: 'utf8',
     }),
   );
 
-/** Run it with its standard output captured (a `--script`), its prompts and errors still shown. */
-export const runPrismaForOutput = (
+/** Run `prisma migrate diff` with its output captured, its prompts and errors still shown. */
+export const runPrismaDiff = (
   project: PrismaProject,
   args: readonly string[],
 ): { readonly code: number; readonly stdout: string } => {
-  const result = spawnSync(
-    runtime(),
-    [project.prismaEntry, ...project.prismaVersion.argsOf(project, args)],
-    {
-      cwd: project.cwd,
-      stdio: ['inherit', 'pipe', 'inherit'],
-      encoding: 'utf8',
-      maxBuffer: 256 * 1024 * 1024,
-    },
-  );
+  const diffArgs = project.prismaVersion.diffArgsOf(project, args);
+  const result = spawnSync(runtime(), [project.prismaEntry, 'migrate', 'diff', ...diffArgs], {
+    cwd: project.cwd,
+    stdio: ['inherit', 'pipe', 'inherit'],
+    encoding: 'utf8',
+    maxBuffer: 256 * 1024 * 1024,
+  });
   return { code: exitCodeOf(result), stdout: result.stdout ?? '' };
 };

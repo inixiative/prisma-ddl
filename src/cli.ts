@@ -33,6 +33,8 @@ const run = async (args: readonly string[]): Promise<number> => {
     ...(typeof values.config === 'string' ? { config: values.config } : {}),
     ...(typeof values.schema === 'string' ? { schema: values.schema } : {}),
   });
+  const missing = project.prismaVersion.missingFlags.find((flag) => values[flag] !== undefined);
+  if (missing) throw new CliError(`This project’s Prisma has no --${missing}. Leave it out.`);
   const handle = await loadDdlHandle(
     project,
     typeof values.ddl === 'string' ? values.ddl : undefined,

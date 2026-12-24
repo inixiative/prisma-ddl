@@ -245,6 +245,26 @@ describe('MySQL 8.4 live integration (real mysqld)', () => {
     expect(await ddl.dropManaged(conn)).toEqual([name]);
   });
 
+  test('a key part made descending by hand is drift, an expression as much as a column', async () => {
+    const ddl = defineDdl({
+      namespace: 'direction',
+      tables: { Invoice: { expressionIndexes: { byEmail: { expression: 'LOWER(`email`)' } } } },
+    });
+    const name = 'ixddl_direction_Invoice$byEmail';
+    await ddl.sync(conn);
+    await ddl.verifyOrThrow(conn);
+    const [marker] = await conn.query<{ comment: string }>(
+      `SELECT INDEX_COMMENT AS comment FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND INDEX_NAME = '${name}'`,
+    );
+    await conn.execute(`DROP INDEX \`${name}\` ON \`Invoice\``);
+    await conn.execute(
+      `CREATE INDEX \`${name}\` ON \`Invoice\` ((LOWER(\`email\`)) DESC) COMMENT '${marker?.comment}'`,
+    );
+    const { diagnostics } = await ddl.verify(conn);
+    expect(diagnostics.map((diagnostic) => diagnostic.code)).toEqual(['catalogDrift']);
+    await ddl.dropManaged(conn);
+  });
+
   test('explicit schema qualification works against a secondary MySQL database without USE', async () => {
     const otherSchema = 'prisma_ddl_other';
     await conn.execute(`CREATE DATABASE \`${otherSchema}\``);

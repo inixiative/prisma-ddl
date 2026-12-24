@@ -139,22 +139,14 @@ export const defineDdl = (input: MysqlDdlDefinition): MysqlDdlHandle => {
       spec.schema,
     );
     for (const object of [...spec.checks, ...spec.expressionIndexes]) {
-      if (!dropped.has(object.table)) continue;
-      throw new DdlError(
-        'invalidDefinition',
-        `MySQL drops '${object.table}.${object.key}' with its table; remove it in this migration's definition and add it again in the next`,
-      );
-    }
-    // A check that uses only the column goes with it; an index's expression stops the drop, and its
-    // plain key part is taken out of the index without a word.
-    const declared = [
-      ...spec.checks.map((object) => ({ object, sql: object.expression })),
-      ...spec.expressionIndexes.map((object) => ({
-        object,
-        sql: renderMysqlKeyParts(object.keyParts),
-      })),
-    ];
-    for (const { object, sql } of declared) {
+      if (dropped.has(object.table))
+        throw new DdlError(
+          'invalidDefinition',
+          `MySQL drops '${object.table}.${object.key}' with its table; remove it in this migration's definition and add it again in the next`,
+        );
+      // A check that uses only the column goes with it; an index's expression stops the drop, and its
+      // plain key part is taken out of the index without a word.
+      const sql = 'keyParts' in object ? renderMysqlKeyParts(object.keyParts) : object.expression;
       const column = [...(droppedColumns.get(object.table) ?? [])].find((name) =>
         declarationUsesColumn(sql, name, 'mysql'),
       );

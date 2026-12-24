@@ -128,7 +128,7 @@ export const loadPrismaProject = async (options: {
     prismaVersion,
     databaseUrl: config.datasource?.url,
     shadowDatabaseUrl: config.datasource?.shadowDatabaseUrl,
-    databaseUrlRoot: prismaVersion.databaseUrlRoot({ root, schemaDir }),
+    databaseUrlRoot: { root, schemaDir }[prismaVersion.databaseUrlRoot],
     schemaPath,
     migrationsDir,
     requireFromProject: createRequire(join(root, 'package.json')),

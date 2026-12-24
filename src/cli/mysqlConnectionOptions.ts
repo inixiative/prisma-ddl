@@ -2,23 +2,6 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { rootCertificates } from 'node:tls';
 
-export type MysqlConnectionOptions = {
-  readonly host: string;
-  readonly port: number;
-  readonly user: string;
-  readonly password: string;
-  readonly database: string;
-  readonly socketPath?: string;
-  readonly connectTimeout?: number;
-  readonly ssl?: {
-    readonly rejectUnauthorized: boolean;
-    readonly verifyIdentity: boolean;
-    readonly ca?: readonly (string | Buffer)[];
-    readonly pfx?: Buffer;
-    readonly passphrase?: string;
-  };
-};
-
 /** A user, password or host as Prisma decodes it: a `%` with no two hex digits after it stands for itself. Prisma does not decode the database name. */
 const decodeUrlPart = (part: string): string => {
   try {
@@ -34,10 +17,7 @@ const decodeUrlPart = (part: string): string => {
  * Any TLS option turns TLS on, and only `sslaccept=strict` checks the server's certificate and host
  * name, as in Prisma.
  */
-export const mysqlConnectionOptions = (
-  databaseUrl: string,
-  databaseUrlRoot: string,
-): MysqlConnectionOptions => {
+export const mysqlConnectionOptions = (databaseUrl: string, databaseUrlRoot: string) => {
   const url = new URL(databaseUrl);
   const optionOf = (name: string): string | undefined => url.searchParams.getAll(name).at(-1);
   const accept = optionOf('sslaccept');

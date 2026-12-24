@@ -8,7 +8,7 @@ import { DDL_CHANGE_FILE, migratedDefinition, writeMigrationWithDdl } from '../m
 import { type ParsedCommand, prismaFlags } from '../parseCommand';
 import type { PrismaProject } from '../project';
 import { say } from '../report';
-import { runPrismaForOutput } from '../runPrisma';
+import { runPrismaDiff } from '../runPrisma';
 
 const DIFF_NOT_EMPTY = 2;
 
@@ -55,7 +55,7 @@ const diffDatabase = async (
   output: string | undefined,
 ): Promise<number> => {
   if (values.script) throw new CliError(NO_SCRIPT_FROM_DATABASE);
-  const diff = runPrismaForOutput(project, ['migrate', 'diff', ...prismaFlags(values, ['output'])]);
+  const diff = runPrismaDiff(project, prismaFlags(values, ['output']));
   const exitCodeAsked = values['exit-code'] === true;
   if (diff.code !== 0 && !(exitCodeAsked && diff.code === DIFF_NOT_EMPTY)) {
     process.stdout.write(diff.stdout);
@@ -107,7 +107,7 @@ export const migrateDiff = async (
   const output = values.output ? resolve(project.cwd, values.output as string) : undefined;
   if (values['from-config-datasource']) return diffDatabase(project, handle, values, output);
   const previous = previousDefinition(project, handle, values, output);
-  const diff = runPrismaForOutput(project, ['migrate', 'diff', ...prismaFlags(values, ['output'])]);
+  const diff = runPrismaDiff(project, prismaFlags(values, ['output']));
   const exitCodeAsked = values['exit-code'] === true;
   if (diff.code !== 0 && !(exitCodeAsked && diff.code === DIFF_NOT_EMPTY)) {
     process.stdout.write(diff.stdout);

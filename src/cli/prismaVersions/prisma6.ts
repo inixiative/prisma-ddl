@@ -21,28 +21,19 @@ const withAbsolutePaths = (project: PrismaProject, databaseUrl: string): string 
   return url.href;
 };
 
-const DIFF_FLAGS: Readonly<Record<string, (project: PrismaProject) => readonly string[]>> = {
-  '--to-schema': () => ['--to-schema-datamodel'],
+const diffArgOf = (project: PrismaProject, arg: string): readonly string[] => {
+  if (arg === '--to-schema') return ['--to-schema-datamodel'];
   // why: --from-schema-datasource reads the schema's own url, which may not be the config's
-  '--from-config-datasource': (project) => [
-    '--from-url',
-    withAbsolutePaths(project, databaseUrlOf(project)),
-  ],
+  if (arg === '--from-config-datasource')
+    return ['--from-url', withAbsolutePaths(project, databaseUrlOf(project))];
+  if (arg === '--from-migrations' && project.shadowDatabaseUrl)
+    return ['--shadow-database-url', withAbsolutePaths(project, project.shadowDatabaseUrl), arg];
+  return [arg];
 };
-
-const shadowDatabaseArgs = (project: PrismaProject, args: readonly string[]): readonly string[] =>
-  args.includes('--from-migrations') && project.shadowDatabaseUrl
-    ? ['--shadow-database-url', withAbsolutePaths(project, project.shadowDatabaseUrl)]
-    : [];
 
 export const prisma6: PrismaVersion = {
   minimumMinor: 19,
-  databaseUrlRoot: ({ schemaDir }) => schemaDir,
-  argsOf: (project, args) => {
-    if (args[0] !== 'migrate' || args[1] !== 'diff') return args;
-    return [
-      ...args.flatMap((arg) => (Object.hasOwn(DIFF_FLAGS, arg) ? DIFF_FLAGS[arg](project) : [arg])),
-      ...shadowDatabaseArgs(project, args),
-    ];
-  },
+  missingFlags: [],
+  databaseUrlRoot: 'schemaDir',
+  diffArgsOf: (project, args) => args.flatMap((arg) => diffArgOf(project, arg)),
 };

@@ -2,7 +2,7 @@ import { isAbsolute, resolve } from 'node:path';
 import type { DdlDialect, SqlConnection } from '../types';
 import { CliError } from './cliError';
 import { databaseUrlOf } from './databaseUrlOf';
-import { type MysqlConnectionOptions, mysqlConnectionOptions } from './mysqlConnectionOptions';
+import { mysqlConnectionOptions } from './mysqlConnectionOptions';
 import type { PrismaProject } from './project';
 
 type OpenConnection = { readonly connection: SqlConnection; close(): Promise<void> };
@@ -59,7 +59,7 @@ type MysqlConnection = {
 
 const openMysql = async (project: PrismaProject, url: string): Promise<OpenConnection> => {
   const { createConnection } = driverOf<{
-    createConnection(config: MysqlConnectionOptions): Promise<MysqlConnection>;
+    createConnection(config: ReturnType<typeof mysqlConnectionOptions>): Promise<MysqlConnection>;
   }>(project, 'mysql2/promise', 'mysql');
   const client = await createConnection(mysqlConnectionOptions(url, project.databaseUrlRoot));
   return {
