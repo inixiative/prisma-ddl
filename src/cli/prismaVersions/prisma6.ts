@@ -33,7 +33,6 @@ const diffArgOf = (project: PrismaProject, arg: string): readonly string[] => {
 
 export const prisma6: PrismaVersion = {
   minimumMinor: 19,
-  missingFlags: [],
-  databaseUrlRoot: 'schemaDir',
+  databaseUrlRelativeTo: 'schemaDir',
   diffArgsOf: (project, args) => args.flatMap((arg) => diffArgOf(project, arg)),
 };

@@ -115,7 +115,7 @@ export default {
 };
 ```
 
-`db push` also takes Prisma 6's `--skip-generate`. `migrate dev` does not generate the client, on either version: run `prisma generate` after it. On Prisma 6, `migrate diff` takes a database URL only as an argument, so `--from-config-datasource` and `--from-migrations` put it on Prisma's command line, where other processes on the machine can read it.
+`db push` also takes Prisma 6's `--skip-generate`, which Prisma 7 refuses. `migrate dev` does not generate the client, on either version: run `prisma generate` after it. On Prisma 6, `migrate diff` takes a database URL only as an argument, so `--from-config-datasource` and `--from-migrations` put it on Prisma's command line, where other processes on the machine can read it.
 
 **MySQL connection options.** `mysql2` does not know Prisma's URL options, so prisma-ddl passes on what they mean: `sslaccept`, `sslcert`, `sslidentity`, `sslpassword`, `socket` and `connect_timeout`. Any of the TLS options turns TLS on, and only `sslaccept=strict` checks the server's certificate and host name, as in Prisma. Every other option is ignored, as Prisma ignores the ones it does not know.
 
@@ -167,7 +167,7 @@ await ddl.verifyOrThrow(conn); // after prisma migrate deploy
 | --- | --- | --- | --- |
 | `extensions` | Yes; never dropped automatically | Not supported | Not supported |
 | `checkConstraints` | Yes; `sync()` adds `NOT VALID` then `VALIDATE` by default | Yes; MySQL 8.0.16+; `NOT ENFORCED` is repaired | Not supported (needs a table rebuild) |
-| `expressionIndexes` | `btree` / `gin` / `gist` / `hash`, `unique` (btree only), `where`, `operatorClass`, optional `CONCURRENTLY` | Functional key part, `unique`; MySQL 8.0.13+ | Expression index, `unique`, `where` |
+| `expressionIndexes` | `btree` / `gin` / `gist` / `hash`, `unique` (btree only), `where`, `operatorClass`, optional `CONCURRENTLY` | Functional key part, alone or with columns (`keyParts`), `unique`; MySQL 8.0.13+ | Expression index, `unique`, `where` |
 | `exclusionConstraints` | Yes (`gist` / `spgist`, `where`) | Not supported | Not supported |
 | Ownership record | Marker in `COMMENT ON ...` (spec digest + catalog digest) | Marker in index `COMMENT`; checks by name only | Name only |
 

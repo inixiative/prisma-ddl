@@ -238,17 +238,6 @@ describe('prisma-ddl command: PostgreSQL', () => {
     expect(again.code).toBe(0);
   }, 120_000);
 
-  test('refuses a flag the project’s Prisma does not have, before it touches the database', () => {
-    const url = dbUrlFor('ddl_cli_missing_flag');
-    const project = makeProject('flag', {
-      schema: POSTGRES_SCHEMA(),
-      ddl: POSTGRES_DDL(`adult: '"age" >= 18'`),
-    });
-    const refused = project.run(['db', 'push', '--skip-generate'], url);
-    expect(refused.err).toContain('This project’s Prisma has no --skip-generate');
-    expect(refused.code).toBe(1);
-  });
-
   test('baseline with migrate diff, deploy, then a new index built concurrently on deploy', async () => {
     const project = makeProject('deploy', {
       schema: POSTGRES_SCHEMA(),

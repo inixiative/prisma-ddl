@@ -96,11 +96,8 @@ const matchesMysqlIndexKeyParts = (
   row: MysqlIndexRow,
   idx: NormalizedMysqlExpressionIndex,
 ): boolean =>
-  row.keyParts.length === idx.keyParts.length &&
-  row.keyParts.every((part, position) => {
-    const declared = idx.keyParts[position];
-    return declared !== undefined && comparableKeyPart(part) === comparableKeyPart(declared);
-  });
+  JSON.stringify(row.keyParts.map(comparableKeyPart)) ===
+  JSON.stringify(idx.keyParts.map(comparableKeyPart));
 
 /** A key part; a prefix or descending one, which no declaration makes, keeps its suffix so it matches none. */
 const keyPartOf = (row: Record<string, unknown>, expression: string | null): MysqlIndexKeyPart => {
