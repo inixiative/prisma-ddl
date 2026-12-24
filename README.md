@@ -343,7 +343,7 @@ Measured on `0.4.0` (`main` `b70ea02`, `bun 1.4.4`): 6,582 lines (240 KB) of pro
 
 ## Contributing
 
-Contributions are welcome. Read the [contributing guide](https://github.com/inixiative/.github/blob/main/CONTRIBUTING.md) before you open a pull request. Aron Greenspan and the inixiative project own all inixiative work, and merged contributions become theirs under the contributor agreement.
+Contributions are welcome. Read the [contributing guide](https://github.com/inixiative/.github/blob/main/CONTRIBUTING.md) before you open a pull request. Aron Greenspan and the inixiative project own inixiative. You keep ownership of what you contribute and give them full rights to use it under the contributor agreement.
 
 ## License
 
