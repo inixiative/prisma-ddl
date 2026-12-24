@@ -2,7 +2,6 @@ import { type SpawnSyncReturns, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { constants as osConstants } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { argsForPrismaVersion } from './argsForPrismaVersion';
 import type { PrismaProject } from './project';
 
 /** A signal ends a process with 128 + its number, as a shell reports it. */
@@ -27,7 +26,7 @@ const runtime = (): string =>
 /** Run the project's Prisma CLI with the terminal, as `prisma <args>` would. */
 export const runPrisma = (project: PrismaProject, args: readonly string[]): number =>
   exitCodeOf(
-    spawnSync(runtime(), [project.prismaEntry, ...argsForPrismaVersion(project, args)], {
+    spawnSync(runtime(), [project.prismaEntry, ...project.prismaVersion.argsOf(project, args)], {
       cwd: project.cwd,
       stdio: 'inherit',
       encoding: 'utf8',
@@ -41,7 +40,7 @@ export const runPrismaForOutput = (
 ): { readonly code: number; readonly stdout: string } => {
   const result = spawnSync(
     runtime(),
-    [project.prismaEntry, ...argsForPrismaVersion(project, args)],
+    [project.prismaEntry, ...project.prismaVersion.argsOf(project, args)],
     {
       cwd: project.cwd,
       stdio: ['inherit', 'pipe', 'inherit'],

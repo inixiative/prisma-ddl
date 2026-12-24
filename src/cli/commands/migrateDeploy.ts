@@ -1,10 +1,11 @@
 import { readFileSync } from 'node:fs';
 import type { PostgresDdlHandle } from '../../postgresql/types';
 import { isMissingDatabaseError, withConnection } from '../connect';
+import { databaseUrlOf } from '../databaseUrlOf';
 import { type DdlHandle, isPostgresHandle } from '../loadDdlHandle';
 import { migrationNames, migrationSqlPath, recordedMigrationNames } from '../migrations';
 import { type ParsedCommand, prismaFlags } from '../parseCommand';
-import { databaseUrlOf, type PrismaProject } from '../project';
+import type { PrismaProject } from '../project';
 import { say, verifyManagedDdl } from '../report';
 import { runPrisma } from '../runPrisma';
 

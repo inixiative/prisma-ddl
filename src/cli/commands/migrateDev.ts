@@ -1,6 +1,7 @@
 import { readFileSync, rmSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { isMissingDatabaseError, withConnection } from '../connect';
+import { databaseUrlOf } from '../databaseUrlOf';
 import type { DdlHandle } from '../loadDdlHandle';
 import {
   DDL_CHANGE_FILE,
@@ -11,7 +12,7 @@ import {
   writeMigrationWithDdl,
 } from '../migrations';
 import { type ParsedCommand, prismaFlags } from '../parseCommand';
-import { databaseUrlOf, type PrismaProject } from '../project';
+import type { PrismaProject } from '../project';
 import { say, verifyManagedDdl } from '../report';
 import { runPrisma, runPrismaForOutput } from '../runPrisma';
 

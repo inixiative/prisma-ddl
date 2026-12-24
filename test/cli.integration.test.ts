@@ -547,6 +547,24 @@ describe('prisma-ddl command: SQLite and MySQL', () => {
   }, 120_000);
 });
 
+describe('prisma-ddl command: Prisma versions', () => {
+  test.each([
+    '5.22.0',
+    '6.18.0',
+    '8.0.1',
+  ])('refuses Prisma %s before it reads the config', (version) => {
+    const project = makeProject('refused', { schema: '', ddl: '' });
+    mkdirSync(join(project.directory, 'node_modules/prisma'), { recursive: true });
+    project.write(
+      'node_modules/prisma/package.json',
+      JSON.stringify({ name: 'prisma', version, bin: 'cli.js' }),
+    );
+    const refused = project.run(['migrate', 'status'], 'file:./unused.db');
+    expect(refused.err).toContain(`prisma-ddl runs Prisma 6.19+, 7.0+, and found ${version}.`);
+    expect(refused.code).toBe(1);
+  });
+});
+
 describe('prisma-ddl command: Prisma 6', () => {
   const makePrisma6Project = (name: string, files: { schema: string; ddl: string }) => {
     const project = makeProject(name, files);

@@ -1,8 +1,9 @@
 import { isAbsolute, resolve } from 'node:path';
 import type { DdlDialect, SqlConnection } from '../types';
 import { CliError } from './cliError';
+import { databaseUrlOf } from './databaseUrlOf';
 import { type MysqlConnectionOptions, mysqlConnectionOptions } from './mysqlConnectionOptions';
-import { databaseUrlOf, type PrismaProject } from './project';
+import type { PrismaProject } from './project';
 
 type OpenConnection = { readonly connection: SqlConnection; close(): Promise<void> };
 

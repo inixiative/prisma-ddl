@@ -3,6 +3,8 @@ import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { CliError } from './cliError';
+import { prismaVersionOf } from './prismaVersions/prismaVersionOf';
+import type { PrismaVersion } from './prismaVersions/types';
 
 /** The Prisma project a command runs in, read the way Prisma reads it. */
 export type PrismaProject = {
@@ -12,7 +14,7 @@ export type PrismaProject = {
   readonly root: string;
   /** The project's own Prisma CLI entry. */
   readonly prismaEntry: string;
-  readonly prismaMajorVersion: number;
+  readonly prismaVersion: PrismaVersion;
   /** `datasource.url` from prisma.config.ts; only a command that connects needs it. */
   readonly databaseUrl: string | undefined;
   readonly shadowDatabaseUrl: string | undefined;
@@ -56,12 +58,10 @@ const loadPrismaPackage = (prismaPackageJson: string) => {
   };
   const entry = typeof bin === 'string' ? bin : bin?.prisma;
   if (!entry) throw new CliError(`${prismaPackageJson} names no prisma binary.`);
-  const [major = 0, minor = 0] = version.split('.').map(Number);
-  if (major < 6 || (major === 6 && minor < 19))
-    throw new CliError(
-      `prisma-ddl needs Prisma 6.19 or later, whose prisma.config.ts holds the database URL, and found ${version}.`,
-    );
-  return { prismaEntry: join(dirname(prismaPackageJson), entry), prismaMajorVersion: major };
+  return {
+    prismaEntry: join(dirname(prismaPackageJson), entry),
+    prismaVersion: prismaVersionOf(version),
+  };
 };
 
 const loadPrismaConfig = async (
@@ -107,6 +107,7 @@ export const loadPrismaProject = async (options: {
   const { cwd } = options;
   const requireFromProject = createRequire(join(cwd, 'package.json'));
   const prismaPackageJson = resolvePrisma(requireFromProject);
+  const { prismaEntry, prismaVersion } = loadPrismaPackage(prismaPackageJson);
   const { resolvedPath, config } = await loadPrismaConfig(prismaPackageJson, cwd, options.config);
   const root = resolvedPath ? dirname(resolvedPath) : cwd;
 
@@ -119,26 +120,17 @@ export const loadPrismaProject = async (options: {
   const migrationsDir = config.migrations?.path
     ? resolve(root, config.migrations.path)
     : join(schemaDir, 'migrations');
-  const { prismaEntry, prismaMajorVersion } = loadPrismaPackage(prismaPackageJson);
 
   return {
     cwd,
     root,
     prismaEntry,
-    prismaMajorVersion,
+    prismaVersion,
     databaseUrl: config.datasource?.url,
     shadowDatabaseUrl: config.datasource?.shadowDatabaseUrl,
-    databaseUrlRoot: prismaMajorVersion === 6 ? schemaDir : root,
+    databaseUrlRoot: prismaVersion.databaseUrlRoot({ root, schemaDir }),
     schemaPath,
     migrationsDir,
     requireFromProject: createRequire(join(root, 'package.json')),
   };
-};
-
-export const databaseUrlOf = (project: PrismaProject): string => {
-  if (!project.databaseUrl)
-    throw new CliError(
-      'prisma.config.ts sets no `datasource.url`. prisma-ddl works on the database Prisma does, so it reads the URL there.',
-    );
-  return project.databaseUrl;
 };
